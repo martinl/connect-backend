@@ -1,0 +1,16 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: openpilot-staging
+
+resources:
+  - ../../
+
+images:
+  - name: ghcr.io/martinl/connect-backend
+    newTag: test
+
+patches:
+  - path: configmap-patch.yaml
+  - path: httproutes-patch.yaml
+  - path: deployment-patch.yaml

@@ -47,6 +47,12 @@ spec:
                 secretKeyRef:
                   name: openpilot-db-app
                   key: uri
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: metrics
+            failureThreshold: 30
+            periodSeconds: 2
           readinessProbe:
             httpGet:
               path: /readyz
@@ -71,4 +77,5 @@ spec:
               mountPath: /tmp
       volumes:
         - name: tmp
-          emptyDir: {}
+          emptyDir:
+            sizeLimit: 2Gi

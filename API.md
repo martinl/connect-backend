@@ -158,6 +158,7 @@ Contract compatibility is verified by:
 | `GET` | `/v1/route/{fullname}` | Yes | No | `200` OpenAPI `Route` (includes `share_sig`, `share_exp` string, `share_expiry` int, `length` in miles, `max*`/`proc*`) |
 | `GET` | `/v1/route/{fullname}/files` | Yes | No | `200` `{"cameras","dcameras","ecameras","logs","qcameras","qlogs"}` signed URL arrays ending in `/{dongle}/{route}/{seg}/{file}?sig=...` |
 | `GET` | `/v1/route/{fullname}/segments` | No | No | `200` OpenAPI `Segment[]` (plus v2 flags `has_coords`, `has_events`, `has_sprite`, `has_gps`, `qcam_duration_sec`) |
+| `GET` | `/v1/route/{fullname}/qlog` | No | No | Query: `segment` (default `0`), `event` (optional type filter), `limit` (default `100`, max `500`), `offset` (default `0`). Decodes segment `qlog` Cap'n Proto stream (bounded 128 MiB / 64 MiB msg) and returns `200` `{"fullname","segment","truncated_stream","total_messages","event_types","event_counts","selected_event"?,"matched_count","limit","offset","events":[{"index","type","log_mono_time","valid","text"}]}` (`thumbnail` summarized as byte count; rendered event text capped at 64 KiB). `400` bad query, `404` missing segment/qlog, `413` oversized, `422` unreadable/empty |
 | `GET` | `/v1/route/{fullname}/share_signature` | Yes | No | `200` `{"exp":"<unix_sec_str>","sig":"<media_jwt>"}` |
 | `GET` | `/v1/route/{fullname}/qcamera.m3u8` | Yes | Yes | `200` `application/vnd.apple.mpegurl` VOD HLS playlist with `#EXT-X-DISCONTINUITY` on segment gaps and signed `qcamera.ts` URLs |
 
