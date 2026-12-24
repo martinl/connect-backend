@@ -5,9 +5,10 @@ RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/connect-backend ./cmd/server
 
-FROM alpine:3.21
+FROM alpine:3.24
 # hadolint ignore=DL3018
-RUN apk add --no-cache ca-certificates ffmpeg \
+RUN apk upgrade --no-cache \
+    && apk add --no-cache ca-certificates ffmpeg \
     && addgroup -g 1000 app && adduser -D -u 1000 -G app app
 USER 1000:1000
 COPY --from=builder /out/connect-backend /usr/local/bin/connect-backend

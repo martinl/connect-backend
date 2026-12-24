@@ -28,7 +28,7 @@ Clean-sheet Go v2 backend for self-hosted openpilot Connect, replacing the legac
 | `API.md` | Complete HTTP/WebSocket API endpoint reference |
 | `ARCH.md` | Architecture guide and stateless multi-replica design |
 | `AGENTS.md` | Coding agent invariants, commands, and roadmap |
-| `Dockerfile` | Multi-stage `golang:1.27-alpine` → `alpine:3.21` non-root static build (`CGO_ENABLED=0`, includes `ffmpeg`) |
+| `Dockerfile` | Multi-stage `golang:1.27-alpine` → `alpine:3.24` non-root static build (`CGO_ENABLED=0`, includes `ffmpeg`) |
 | `go.mod` / `go.sum` | Go 1.27 module dependencies and checksums |
 | `.gitignore` | Ignores `/bin/`, build artifacts, `.env*` (except `.env.example`), OS/editor files, and `/tmp/` |
 | `.pre-commit-config.yaml` | Pre-commit hooks: whitespace/EOF/YAML/JSON checks, `gitleaks`, `hadolint`, `gofmt`, and `go vet` |
