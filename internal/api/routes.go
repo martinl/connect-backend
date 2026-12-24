@@ -424,18 +424,23 @@ func (s *Server) formatRoute(rt db.Route, segs []db.Segment, shareSig string, sh
 		"git_dirty":             false,
 		"version":               rt.Version,
 	}
+	startLat, startLng, endLat, endLng := 0.0, 0.0, 0.0, 0.0
 	if rt.StartLat != nil {
-		m["start_lat"] = *rt.StartLat
+		startLat = *rt.StartLat
 	}
 	if rt.StartLng != nil {
-		m["start_lng"] = *rt.StartLng
+		startLng = *rt.StartLng
 	}
 	if rt.EndLat != nil {
-		m["end_lat"] = *rt.EndLat
+		endLat = *rt.EndLat
 	}
 	if rt.EndLng != nil {
-		m["end_lng"] = *rt.EndLng
+		endLng = *rt.EndLng
 	}
+	m["start_lat"] = startLat
+	m["start_lng"] = startLng
+	m["end_lat"] = endLat
+	m["end_lng"] = endLng
 	return m
 }
 
