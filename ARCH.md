@@ -368,13 +368,14 @@ Regardless of replica count (and especially during rolling restarts), add a `loc
 - **Scaling transition**: Once the Valkey Sentinel (or pod-to-pod) changes in Section 7 land, switch `backend-deployment.yaml` from `replicas: 1` / `strategy: Recreate` to `replicas: >= 2` / `strategy: RollingUpdate` with a `PodDisruptionBudget`.
 
 ### Pre-Production Checklist
-1. **Run live Postgres & S3 integration tests**: `S3Store` checksum handling (`RequestChecksumCalculationWhenRequired` / `ResponseChecksumValidationWhenRequired`), `comma-openapi.json` contract tests, and live integration suites (`TEST_DATABASE_URL`, `TEST_S3_ENDPOINT`) are implemented — run them against real cluster Postgres and Ceph RGW / Silo instances before cutover.
-2. **Staging/prod Kustomize overlays**: Replace placeholder hostnames (`*.example.com`), Gateway `parentRefs`, S3 endpoint, namespace, and document required secrets (`connect-backend-secrets`, `openpilot-db-app`).
-3. **Storage & CI hardening**: Add `sizeLimit` to the `/tmp` `emptyDir` mount, keep `Dockerfile` Go/Alpine versions aligned with `go.mod` for clean `govulncheck` + Trivy CI runs, and add a GHCR publish job on `main`/tags.
+1. **Run live Postgres & S3 integration tests**: `S3Store` checksum handling (`RequestChecksumCalculationWhenRequired` / `ResponseChecksumValidationWhenRequired`), `comma-openapi.json` contract tests, and live integration suites (`TEST_DATABASE_URL`, `TEST_S3_ENDPOINT`) are implemented; CI runs `TestPostgresStoreLiveIntegration` against `postgres:17-alpine`. Run `TestS3StoreLiveIntegration` against cluster Ceph RGW / Silo before cutover.
+2. **Customize staging/prod overlays**: Base manifests include `/tmp` `emptyDir` `sizeLimit: 2Gi`, `startupProbe`, `postgres-cnpg.yaml`, and `externalsecret.example.yaml`; `deploy/k8s/overlays/staging/` provides the staging overlay. Replace placeholder domains (`*.staging.example.com`) and Gateway `parentRefs` with real cluster values and configure `connect-backend-secrets`.
+3. **CI & image publishing**: `.github/workflows/ci.yml` validates YAML, runs `go vet`/`go test -race` (with Postgres service)/`govulncheck`, scans the Docker image with Trivy, and publishes to GHCR on `main` (`:test`, `:sha-*`) and `v*` tags (`:latest`, semver) with provenance + SBOM.
 4. **Stateless scaling changes**: Implement the `AthenaBus` (Valkey Sentinel or pod-to-pod internal forward), replace `ResetAllDevicesOffline` with TTL presence, and add `ingest_jobs.locked_at` crash recovery.
 
 ### Notable API Compatibility Features
 - `GET /v1/devices/{dongle_id}/routes` supports `limit` and `offset` pagination and includes `share_sig`, `share_exp` (string), and `share_expiry` (int) to avoid N+1 requests.
+- `GET /v1/route/{fullname}/qlog` provides a JSON Cap'n Proto event inspector for frontend self-admin (`segment`, `event`, `limit`, `offset`), with bounded decompression/rendering and `allowAnonPublic=false`.
 - Offline Athena commands (`POST /{dongle_id}`) carrying a future `expiry` enqueue into `device_messages` and return `200` with `"result": "Device offline, message queued"` (inspectable via `GET /v1/devices/{dongle_id}/athena_offline_queue`).
 - `GET /v1/me/turn` returns `{"iceServers": [{"urls": [...]}]}` for `openpilot-frontend` WebRTC Live View alongside `/v1/ice_servers`.
 - `POST`/`DELETE /v1/route/{fullname}/preserve` return the formatted `Route` with `"success": 1` to satisfy both `comma-openapi.json` and `openpilot-frontend`.

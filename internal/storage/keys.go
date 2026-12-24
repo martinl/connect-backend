@@ -12,12 +12,12 @@ var (
 	// ErrInvalidKey is returned when any key or path parameter fails allowlist validation.
 	ErrInvalidKey = errors.New("invalid object key or path parameter")
 
-	DongleIDRe     = regexp.MustCompile(`^[0-9a-z]{16}$`)
-	RouteIDRe      = regexp.MustCompile(`^(?:[0-9a-f]{8}--[0-9a-f]{10}|[0-9]{4}-[0-9]{2}-[0-9]{2}--[0-9]{2}-[0-9]{2}-[0-9]{2})$`)
-	SegmentNumRe   = regexp.MustCompile(`^[0-9]{1,6}$`)
-	RawUploadRe    = regexp.MustCompile(`^(?:rlog\.(?:bz2|zst)|qlog\.(?:bz2|zst)|qcamera\.ts|fcamera\.hevc|dcamera\.hevc|ecamera\.hevc)$`)
-	DerivedFileRe  = regexp.MustCompile(`^(?:coords\.json|events\.json|sprite\.jpg)$`)
-	SafeTokenRe    = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
+	DongleIDRe    = regexp.MustCompile(`^[0-9a-z]{16}$`)
+	RouteIDRe     = regexp.MustCompile(`^(?:[0-9a-f]{8}--[0-9a-f]{10}|[0-9]{4}-[0-9]{2}-[0-9]{2}--[0-9]{2}-[0-9]{2}-[0-9]{2})$`)
+	SegmentNumRe  = regexp.MustCompile(`^[0-9]{1,6}$`)
+	RawUploadRe   = regexp.MustCompile(`^(?:rlog\.(?:bz2|zst)|qlog\.(?:bz2|zst)|qcamera\.ts|fcamera\.hevc|dcamera\.hevc|ecamera\.hevc)$`)
+	DerivedFileRe = regexp.MustCompile(`^(?:coords\.json|events\.json|sprite\.jpg)$`)
+	SafeTokenRe   = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
 )
 
 // IsSafeToken validates single path tokens (boot/crash filenames, commit hashes, etc.).

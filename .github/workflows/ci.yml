@@ -1,39 +1,248 @@
-name: CI
+name: CI & Container Publish
 
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
 
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+
 jobs:
-  test:
+  lint:
+    name: Validate YAML
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate workflow and k8s YAML
+        run: |
+          python3 -c "import yaml" 2>/dev/null || pip3 install --quiet pyyaml
+          python3 -c '
+          import glob, yaml
+          paths = sorted(
+              glob.glob(".github/workflows/*.yml")
+              + glob.glob(".github/workflows/*.yaml")
+              + glob.glob("deploy/**/*.yml", recursive=True)
+              + glob.glob("deploy/**/*.yaml", recursive=True)
+          )
+          for p in paths:
+              with open(p, "r", encoding="utf-8") as f:
+                  list(yaml.safe_load_all(f))
+              print(f"OK: {p}")
+          '
+
+  test:
+    name: Vet, Test & Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: postgres_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - "5432:5432"
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.24"
+          go-version: "1.27"
           cache: true
       - name: Vet
         run: go vet ./...
-      - name: Test with race detector
-        run: go test -race -count=1 ./...
-      - name: Build
-        run: go build ./cmd/server
+      - name: Test with race detector (including live Postgres)
+        env:
+          TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres_test?sslmode=disable
+        run: |
+          COVER_PKGS=$(go list ./... | grep -v '/internal/cereal$' | paste -sd, -)
+          go test -race -count=1 -covermode=atomic -coverpkg="$COVER_PKGS" -coverprofile=coverage.out ./...
+      - name: Publish coverage summary, HTML report & enforce 50% gate
+        run: |
+          go tool cover -html=coverage.out -o coverage.html
+          {
+            echo "### Go Statement Coverage"
+            echo '```'
+            go tool cover -func=coverage.out | tail -n 25
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          python3 - <<'EOF'
+          import json
+          import re
+          import subprocess
+          import sys
+
+          out = subprocess.check_output(["go", "tool", "cover", "-func=coverage.out"], text=True)
+          m = re.search(r"^total:\s+\(statements\)\s+(\d+(?:\.\d+)?)%$", out, re.MULTILINE)
+          if not m:
+              print("ERROR: failed to parse total statement coverage from go tool cover", file=sys.stderr)
+              sys.exit(1)
+
+          pct = float(m.group(1))
+          if pct >= 80.0:
+              color = "brightgreen"
+          elif pct >= 60.0:
+              color = "green"
+          elif pct >= 40.0:
+              color = "yellowgreen"
+          elif pct >= 25.0:
+              color = "yellow"
+          else:
+              color = "orange"
+
+          badge = {
+              "schemaVersion": 1,
+              "label": "coverage",
+              "message": f"{pct:.1f}%",
+              "color": color,
+          }
+          with open("coverage.json", "w", encoding="utf-8") as f:
+              json.dump(badge, f, indent=2)
+              f.write("\n")
+
+          print(f"Total statement coverage: {pct:.1f}% (minimum gate: 50.0%, color: {color})")
+          if pct < 50.0:
+              print(f"ERROR: coverage {pct:.1f}% is below minimum threshold 50.0%", file=sys.stderr)
+              sys.exit(1)
+          EOF
+      - name: Upload coverage artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: go-coverage
+          path: |
+            coverage.out
+            coverage.html
+            coverage.json
+          retention-days: 14
+          if-no-files-found: warn
+      - name: Build static binary
+        run: CGO_ENABLED=0 go build -o bin/connect-backend ./cmd/server
+
+  govulncheck:
+    name: Vulnerability Scan (govulncheck)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
       - name: govulncheck
         uses: golang/govulncheck-action@v1
         with:
           check-latest: true
 
-  docker:
+  build-and-push:
+    name: Build, Scan & Push Image
+    needs: [lint, test, govulncheck]
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
     steps:
       - uses: actions/checkout@v4
-      - name: Build image
-        run: docker build -t connect-backend:ci .
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v3
+      - name: Log in to GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=raw,value=test,enable=${{ github.ref == 'refs/heads/main' }}
+            type=sha,prefix=sha-
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+      - name: Build local image for scan
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          load: true
+          push: false
+          tags: connect-backend:ci
+          cache-from: type=gha,scope=connect-backend
+          cache-to: type=gha,mode=max,scope=connect-backend
       - name: Trivy scan
-        uses: aquasecurity/trivy-action@0.29.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: connect-backend:ci
           severity: CRITICAL,HIGH
+          ignore-unfixed: true
           exit-code: "1"
+      - name: Push image to GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          provenance: mode=max
+          sbom: true
+          cache-from: type=gha,scope=connect-backend
+
+  publish-coverage-badge:
+    name: Publish Coverage Badge
+    needs: [test]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Download coverage artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: go-coverage
+          path: badge-artifact
+      - name: Push coverage.json to orphan badges branch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -f badge-artifact/coverage.json
+          WORKDIR=$(mktemp -d)
+          cp badge-artifact/coverage.json "$WORKDIR/coverage.json"
+          cd "$WORKDIR"
+          git init -b badges
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add coverage.json
+          git commit -m "ci: update coverage badge"
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git push --force origin badges

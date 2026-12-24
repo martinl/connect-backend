@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/martinl/connect-backend/internal/auth"
 	"github.com/martinl/connect-backend/internal/db"
+	"github.com/martinl/connect-backend/internal/ingest"
 )
 
 const mediaTokenTTL = 24 * time.Hour
@@ -451,6 +453,109 @@ func parseOptionalInt64(raw string) (int64, bool) {
 		return 0, false
 	}
 	return v, true
+}
+
+func (s *Server) handleInspectRouteQLog(w http.ResponseWriter, r *http.Request) {
+	fullname := routeParamFullname(r)
+	q := r.URL.Query()
+
+	segNum := 0
+	if raw := strings.TrimSpace(q.Get("segment")); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil || v < 0 {
+			writeError(w, http.StatusBadRequest, "invalid segment parameter")
+			return
+		}
+		segNum = v
+	}
+	limit := ingest.DefaultInspectLimit
+	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid limit parameter")
+			return
+		}
+		limit = v
+	}
+	offset := 0
+	if raw := strings.TrimSpace(q.Get("offset")); raw != "" {
+		v, err := strconv.Atoi(raw)
+		if err != nil || v < 0 {
+			writeError(w, http.StatusBadRequest, "invalid offset parameter")
+			return
+		}
+		offset = v
+	}
+	eventFilter := strings.TrimSpace(q.Get("event"))
+
+	if _, err := s.store.GetRoute(r.Context(), fullname); err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	segs, err := s.store.ListRouteSegments(r.Context(), fullname)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	var qlogKey string
+	for _, seg := range segs {
+		if seg.SegmentNum == segNum && seg.QLogKey != nil {
+			qlogKey = *seg.QLogKey
+			break
+		}
+	}
+	if qlogKey == "" {
+		writeError(w, http.StatusNotFound, "qlog not found for segment")
+		return
+	}
+
+	obj, err := s.objects.Get(r.Context(), qlogKey, "")
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	defer obj.Body.Close()
+
+	data, truncated, err := ingest.DecompressBoundedPartial(obj.Body, fileBase(qlogKey), ingest.DefaultMaxDecompressedBytes)
+	if err != nil {
+		if errors.Is(err, ingest.ErrDecompressedTooLarge) {
+			writeError(w, http.StatusRequestEntityTooLarge, "decompressed qlog exceeds size limit")
+			return
+		}
+		if errors.Is(err, ingest.ErrUnsupportedFormat) {
+			writeError(w, http.StatusUnprocessableEntity, "unsupported qlog compression format")
+			return
+		}
+		writeError(w, http.StatusUnprocessableEntity, "failed to decompress qlog")
+		return
+	}
+
+	res, err := ingest.InspectQLog(data, eventFilter, limit, offset)
+	if err != nil {
+		if errors.Is(err, ingest.ErrEmptyLog) {
+			writeError(w, http.StatusUnprocessableEntity, "qlog contained no readable messages")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "failed to inspect qlog")
+		return
+	}
+
+	resp := map[string]any{
+		"fullname":         fullname,
+		"segment":          segNum,
+		"truncated_stream": truncated,
+		"total_messages":   res.TotalMessages,
+		"event_types":      res.EventTypes,
+		"event_counts":     res.EventCounts,
+		"matched_count":    res.MatchedCount,
+		"limit":            res.Limit,
+		"offset":           res.Offset,
+		"events":           res.Events,
+	}
+	if res.SelectedEvent != "" {
+		resp["selected_event"] = res.SelectedEvent
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func fileBase(key string) string {

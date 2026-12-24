@@ -15,7 +15,7 @@ Core dependencies (see [go.mod](go.mod)):
 - Compression: `github.com/klauspost/compress`
 - Telemetry parsing: `capnproto.org/go/capnp/v3`, `golang.org/x/image`
 
-Go toolchain compatibility: keep `go.mod` aligned with `Dockerfile` (`go 1.24`).
+Go toolchain compatibility: keep `go.mod` aligned with `Dockerfile` (`go 1.27`).
 
 ## 2. Repository Layout
 
@@ -26,9 +26,9 @@ Go toolchain compatibility: keep `go.mod` aligned with `Dockerfile` (`go 1.24`).
 - `internal/config/` — Env configuration loading, `SERVER_SECRET` entropy checks, and CORS/OAuth redirect allowlists.
 - `internal/db/` — `Store` interface, `PostgresStore`, `MemoryStore`, embedded SQL migrations (`migrations/`), shared `computeRouteSummary` helper (`route_summary.go`), unit tests (`route_summary_test.go`), and env-gated live Postgres tests (`postgres_integration_test.go`).
 - `internal/ffmpeg/` — Bounded-concurrency and hard-timeout HEVC→MP4 remuxing and `ffprobe` duration probing.
-- `internal/ingest/` — Durable Postgres `SKIP LOCKED` worker (`worker.go`), bounded zstd/bz2 decompression with truncation recovery (`decompress.go`), `qlog` parser (`qlog.go`), `sprite.jpg` stitcher (`sprite.go`), and `bootlog` parser (`bootlog.go`).
+- `internal/ingest/` — Durable Postgres `SKIP LOCKED` worker (`worker.go`), bounded zstd/bz2 decompression with truncation recovery (`decompress.go`), `qlog` parser (`qlog.go`), `qlog` event inspector (`inspect.go`), `sprite.jpg` stitcher (`sprite.go`), and `bootlog` parser (`bootlog.go`).
 - `internal/storage/` — Streaming `ObjectStore` (`s3.go` with `WhenRequired` checksum config, `memory.go`), strict path/key allowlist builders (`keys.go`), mock S3 protocol tests (`s3_test.go`), and env-gated live S3 tests (`s3_integration_test.go`).
-- `deploy/k8s/` — Kustomize manifests (Deployment, Service, ConfigMap, Gateway API HTTPRoutes).
+- `deploy/k8s/` — Kustomize base manifests (Deployment with `/tmp` `sizeLimit`, Service, ConfigMap, Gateway API HTTPRoutes, optional `postgres-cnpg.yaml`, `externalsecret.example.yaml`) and staging overlay (`overlays/staging/`).
 
 ## 3. Non-Negotiable Architectural Invariants
 
@@ -83,6 +83,6 @@ Commit style:
   - Core server, centralized AuthZ + matrix tests, streaming S3, initial schema (`001_init.sql`).
   - Cap'n Proto cereal bindings, `002_segment_gps.sql`, full `qlog`/`bootlog`/`sprite.jpg` ingest, `rlog` header validation, out-of-order route summary aggregation.
   - `comma-openapi.json` contract test suite (0 divergences), mock S3 protocol tests + Ceph RGW/Silo checksum fix, env-gated live Postgres/S3 integration tests, and full `openpilot-frontend` API contract alignment (`StripSlashes`, `JWT null` public route access, `offset` pagination, Athena offline `expiry` queue, `/v1/me/turn`, `/preserve`, optional OAuth CSRF `nonce`).
+  - `/v1/route/{fullname}/qlog` JSON event inspector, k8s hardening (`/tmp` `sizeLimit`, `startupProbe`, `postgres-cnpg.yaml`, `externalsecret.example.yaml`), staging Kustomize overlay, and GHCR publish CI with live Postgres service + Trivy scan.
 - **Next milestones**:
-  1. Add `/v1/route/{fullname}/qlog` JSON event inspector for frontend self-admin and finish k8s staging overlays/hardening (real hostnames/endpoints, secrets, `/tmp` `sizeLimit`, GHCR publish workflow).
-  2. Execute live Postgres/S3 integration tests against staging cluster and optionally implement stateless multi-replica Athena scaling (see [ARCH.md](ARCH.md#7-stateless-multi-replica-architecture-replicas--2-in-kubernetes)).
+  1. Customize staging/prod domains & secrets in `deploy/k8s/overlays/`, run `TestS3StoreLiveIntegration` against cluster Ceph RGW / Silo, and optionally implement stateless multi-replica Athena scaling (see [ARCH.md](ARCH.md#7-stateless-multi-replica-architecture-replicas--2-in-kubernetes)).

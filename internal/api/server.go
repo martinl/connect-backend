@@ -157,6 +157,8 @@ func (s *Server) Router() chi.Router {
 		Get("/v1/route/{fullname}/files", s.handleGetRouteFiles)
 	r.With(s.policy.RequireRouteRead("", "", "fullname", false)).
 		Get("/v1/route/{fullname}/segments", s.handleGetRouteSegments)
+	r.With(s.policy.RequireRouteRead("", "", "fullname", false)).
+		Get("/v1/route/{fullname}/qlog", s.handleInspectRouteQLog)
 	r.With(s.policy.RequireRouteRead("", "", "fullname", true)).
 		Get("/v1/route/{fullname}/share_signature", s.handleGetShareSignature)
 	// qcamera.m3u8 permits scoped media:<dongle> tokens too.

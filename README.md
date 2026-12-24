@@ -1,5 +1,8 @@
 # connect-backend
 
+[![CI](https://github.com/martinl/connect-backend/actions/workflows/ci.yml/badge.svg)](https://github.com/martinl/connect-backend/actions/workflows/ci.yml)
+[![Coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/martinl/connect-backend/badges/coverage.json)](https://github.com/martinl/connect-backend/actions/workflows/ci.yml)
+
 Clean-sheet Go v2 backend for self-hosted openpilot Connect, replacing the legacy Rust `openpilot-backend`, `minikeyvalue`, and Redis/Sidekiq stack.
 
 ## Documentation
@@ -25,10 +28,11 @@ Clean-sheet Go v2 backend for self-hosted openpilot Connect, replacing the legac
 | `API.md` | Complete HTTP/WebSocket API endpoint reference |
 | `ARCH.md` | Architecture guide and stateless multi-replica design |
 | `AGENTS.md` | Coding agent invariants, commands, and roadmap |
-| `Dockerfile` | Multi-stage `golang:1.24-alpine` → `alpine:3.21` non-root static build (`CGO_ENABLED=0`, includes `ffmpeg`) |
-| `go.mod` / `go.sum` | Go 1.24 module dependencies and checksums |
+| `Dockerfile` | Multi-stage `golang:1.27-alpine` → `alpine:3.24` non-root static build (`CGO_ENABLED=0`, includes `ffmpeg`) |
+| `go.mod` / `go.sum` | Go 1.27 module dependencies and checksums |
 | `.gitignore` | Ignores `/bin/`, build artifacts, `.env*` (except `.env.example`), OS/editor files, and `/tmp/` |
-| `.github/workflows/ci.yml` | GitHub Actions CI: `go vet`, `go test -race`, `go build`, `govulncheck`, Docker build, and Trivy scan |
+| `.pre-commit-config.yaml` | Pre-commit hooks: whitespace/EOF/YAML/JSON checks, `gitleaks`, `hadolint`, `gofmt`, and `go vet` |
+| `.github/workflows/ci.yml` | GitHub Actions CI: YAML lint, `go vet`, `go test -race` (live Postgres), coverage report/50% gate & orphan `badges` branch publish, `go build`, `govulncheck`, Trivy scan, and GHCR publish |
 
 ### Entrypoint (`cmd/server/`)
 | File | Purpose |
@@ -38,11 +42,17 @@ Clean-sheet Go v2 backend for self-hosted openpilot Connect, replacing the legac
 ### Kubernetes Manifests (`deploy/k8s/`)
 | File | Purpose |
 |---|---|
-| `deploy/k8s/kustomization.yaml` | Kustomize resource list bundling ConfigMap, Service, Deployment, and HTTPRoutes |
+| `deploy/k8s/kustomization.yaml` | Kustomize base resource list bundling ConfigMap, Service, Deployment, and HTTPRoutes |
 | `deploy/k8s/configmap.yaml` | Runtime environment defaults (placeholder hostnames/S3 endpoint to customize per environment) |
 | `deploy/k8s/backend-service.yaml` | ClusterIP Service exposing ports `3112` (`http`) and `9090` (`metrics`) |
-| `deploy/k8s/backend-deployment.yaml` | Hardened non-root Deployment (`readOnlyRootFilesystem`, seccomp `RuntimeDefault`, probes on `:9090`, `/tmp` `emptyDir`) |
+| `deploy/k8s/backend-deployment.yaml` | Hardened non-root Deployment (`readOnlyRootFilesystem`, seccomp `RuntimeDefault`, startup/readiness/liveness probes on `:9090`, `/tmp` `emptyDir` with `sizeLimit: 2Gi`) |
 | `deploy/k8s/httproutes.yaml` | Gateway API `HTTPRoute` manifests for `openpilot-api` and `openpilot-athena` (`600s` timeouts) |
+| `deploy/k8s/postgres-cnpg.yaml` | Optional CloudNativePG `Cluster` manifest (`openpilot-db`, Postgres 17, 20 Gi storage) |
+| `deploy/k8s/externalsecret.example.yaml` | External Secrets Operator v1 template for `connect-backend-secrets` |
+| `deploy/k8s/overlays/staging/kustomization.yaml` | Staging Kustomize overlay (`openpilot-staging` namespace, `:test` GHCR tag) |
+| `deploy/k8s/overlays/staging/configmap-patch.yaml` | Staging ConfigMap overrides (hostnames, cookie domain, S3 bucket) |
+| `deploy/k8s/overlays/staging/httproutes-patch.yaml` | Staging Gateway API HTTPRoute hostname overrides |
+| `deploy/k8s/overlays/staging/deployment-patch.yaml` | Staging Deployment patch (`imagePullPolicy: Always`, `/tmp` `sizeLimit: 2Gi`) |
 
 ### HTTP / WebSocket API (`internal/api/`)
 | File | Purpose |
@@ -53,12 +63,12 @@ Clean-sheet Go v2 backend for self-hosted openpilot Connect, replacing the legac
 | `internal/api/auth_oauth.go` | IP rate limiter, `/v2/pilotauth` (query or JSON), `/v2/pilotpair`, GitHub OAuth redirect/exchange, and `/auth/logout` |
 | `internal/api/admin.go` | Superuser-only `/v1/admin/{users,devices,stats,cloudlogs}` handlers |
 | `internal/api/devices.go` | `/v1/me*` (incl. `/turn`), `/v1` & `/v1.1/devices/*`, stats (miles), location, sharing, bootlogs, cloudlogs, Athena offline queue, paginated routes, and navigation handlers |
-| `internal/api/routes.go` | Route metadata formatting (`share_sig`/`share_exp`/`share_expiry`, `max*`/`proc*`), `/segments`, `/routes_segments`, `/files`, `/preserve`, `/qcamera.m3u8`, and `/share_signature` |
+| `internal/api/routes.go` | Route metadata formatting (`share_sig`/`share_exp`/`share_expiry`, `max*`/`proc*`), `/segments`, `/routes_segments`, `/qlog` inspector, `/files`, `/preserve`, `/qcamera.m3u8`, and `/share_signature` |
 | `internal/api/media.go` | Streaming S3 downloads for derived/raw assets, `ffmpeg` HEVC→MP4 stitching, and route/device deletion |
 | `internal/api/uploads.go` | Upload URL minting (`/upload_url`, `/upload_urls` with `headers`), streaming `PUT /connectincoming/*` handlers, `countingReader`, and `Range`-aware `streamFromS3` |
 | `internal/api/athena.go` | `AthenaHub` WebSocket manager, 200-entry cloudlog ring buffer, JSON-RPC relay (`POST /{dongle_id}`), offline `expiry` queueing, and 10s ping/delivery loop |
 | `internal/api/maps.go` | Opt-in `/maps/*` Mapbox proxy (enabled only when `MAPBOX_TOKEN` is set) with per-user (`200/day`) and global (`100/min`) rate limits |
-| `internal/api/authz_matrix_test.go` | Table-driven AuthZ matrix (23 routes × 6 principals), streaming upload policy tests, `Range` download tests, and `TestFrontendContractCompat` |
+| `internal/api/authz_matrix_test.go` | Table-driven AuthZ matrix (25 routes × 6 principals), streaming upload policy tests, `Range` download tests, `TestFrontendContractCompat`, and `TestRouteQLogInspector` |
 | `internal/api/openapi_contract_test.go` | Ported OpenAPI 3.1 JSON Schema validator (`UseNumber()` integer checking) verifying all implemented Comma endpoints |
 | `internal/api/testdata/comma-openapi.json` | Upstream `commaai/comma-api` OpenAPI 3.1 fixture embedded for contract tests |
 
@@ -115,10 +125,12 @@ Clean-sheet Go v2 backend for self-hosted openpilot Connect, replacing the legac
 | `internal/ingest/sprite.go` | `BuildSpriteJPEG`: decodes up to 60 thumbnails, resizes to `128x80` (Catmull-Rom), stitches horizontally, encodes JPEG quality 80 |
 | `internal/ingest/qlog.go` | Cap'n Proto `qlog` parser extracting `coords.json`, haversine distance, collapsed `SelfdriveState` events, 500 ms-deduped bookmarks, thumbnails, and route/device metadata |
 | `internal/ingest/bootlog.go` | Cap'n Proto `bootlog` parser rendering `launchLog`/`pstore`/`commands` to `.unlog` text with regex date extraction and `wallTimeNanos` fallback |
+| `internal/ingest/inspect.go` | Cap'n Proto `qlog` event inspector returning event type counts and paginated text renderings (summarizing `thumbnail` bytes, truncating huge events at 64 KiB) |
 | `internal/ingest/worker.go` | Durable `ingest_jobs` polling worker dispatching `segment_log` (`qlog`/`rlog`), `bootlog`, and `qcam_probe` with quadratic retry backoff |
 | `internal/ingest/decompress_test.go` | Unit tests for bounded decompression, zip-bomb rejection, and MPEG-TS sync validation |
 | `internal/ingest/qlog_test.go` | Unit tests for GPS/NaN filtering, state collapsing/escalation, bookmark deduping, sprite stitching, empty/truncated zstd recovery |
 | `internal/ingest/bootlog_test.go` | Unit tests for bootlog `.unlog` formatting, date regex extraction, and `wallTimeNanos` fallback |
+| `internal/ingest/inspect_test.go` | Unit tests for `qlog` inspector summary, filtering/pagination, thumbnail summarization, and limit clamping |
 | `internal/ingest/worker_test.go` | End-to-end worker test covering out-of-order `qlog` ingestion, `rlog` header validation, derived S3 keys, route summary, and bootlog processing |
 
 ### Object Storage (`internal/storage/`)
@@ -182,6 +194,10 @@ Clean-sheet Go v2 backend for self-hosted openpilot Connect, replacing the legac
 go vet ./...
 go test -race ./...
 CGO_ENABLED=0 go build -o bin/connect-backend ./cmd/server
+
+# Install and run pre-commit hooks (requires brew install pre-commit hadolint)
+pre-commit install
+pre-commit run --all-files
 
 # Regenerate Cap'n Proto bindings (requires capnp + capnpc-go matching go.mod)
 go generate ./internal/cereal/...

@@ -18,9 +18,9 @@ var (
 	// ErrBusy is returned when the concurrency queue is saturated past the acquire timeout.
 	ErrBusy = errors.New("ffmpeg queue is busy")
 
-	sem            = make(chan struct{}, 2)
-	gpuCheckOnce   sync.Once
-	cachedGPUEnc   string
+	sem          = make(chan struct{}, 2)
+	gpuCheckOnce sync.Once
+	cachedGPUEnc string
 )
 
 const (

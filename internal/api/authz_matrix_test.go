@@ -18,9 +18,12 @@ import (
 	"testing"
 	"time"
 
+	"capnproto.org/go/capnp/v3"
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/klauspost/compress/zstd"
 
 	"github.com/martinl/connect-backend/internal/auth"
+	"github.com/martinl/connect-backend/internal/cereal"
 	"github.com/martinl/connect-backend/internal/config"
 	"github.com/martinl/connect-backend/internal/db"
 	"github.com/martinl/connect-backend/internal/storage"
@@ -29,23 +32,23 @@ import (
 const testSecret = "0123456789abcdef0123456789abcdef"
 
 type testEnv struct {
-	srv          *Server
-	router       http.Handler
-	store        *db.MemoryStore
-	objects      *storage.MemoryStore
-	tokens       *auth.TokenService
-	dongle       string
-	otherDongle  string
-	pubRouteID   string
-	privRouteID  string
-	ownerToken   string
-	guestToken   string
-	adminToken   string
-	deviceToken  string
-	otherDevTok  string
-	mediaToken   string
-	uploadToken  string
-	deviceKey    *rsa.PrivateKey
+	srv         *Server
+	router      http.Handler
+	store       *db.MemoryStore
+	objects     *storage.MemoryStore
+	tokens      *auth.TokenService
+	dongle      string
+	otherDongle string
+	pubRouteID  string
+	privRouteID string
+	ownerToken  string
+	guestToken  string
+	adminToken  string
+	deviceToken string
+	otherDevTok string
+	mediaToken  string
+	uploadToken string
+	deviceKey   *rsa.PrivateKey
 }
 
 func setupTestEnv(t *testing.T) *testEnv {
@@ -94,6 +97,7 @@ func setupTestEnv(t *testing.T) *testEnv {
 	_, _ = store.PatchRoute(ctx, pubRT.Fullname, db.RoutePatch{IsPublic: &isPub})
 	_, _ = store.EnsureRoute(ctx, dongle, privRouteID)
 
+	qlogBytes := buildTestQLogZst(t)
 	for _, rt := range []string{pubRouteID, privRouteID} {
 		for _, f := range []string{"coords.json", "events.json", "sprite.jpg"} {
 			k, _ := storage.DerivedSegmentKey(dongle, rt, "0", f)
@@ -102,6 +106,10 @@ func setupTestEnv(t *testing.T) *testEnv {
 		rk, _, _ := storage.RawSegmentKey(dongle, rt, "0", "qcamera.ts")
 		_ = objects.Put(ctx, rk, bytes.NewReader([]byte("0123456789")), 10, "video/mp2t")
 		_, _ = store.UpsertSegmentFile(ctx, dongle+"|"+rt, 0, "qcam_key", rk)
+
+		qk, _, _ := storage.RawSegmentKey(dongle, rt, "0", "qlog.zst")
+		_ = objects.Put(ctx, qk, bytes.NewReader(qlogBytes), int64(len(qlogBytes)), "application/octet-stream")
+		_, _ = store.UpsertSegmentFile(ctx, dongle+"|"+rt, 0, "qlog_key", qk)
 	}
 
 	signDev := func(key *rsa.PrivateKey, id string) string {
@@ -150,7 +158,63 @@ var (
 	cachedDevPEM    string
 	cachedOtherKey  *rsa.PrivateKey
 	cachedOtherPEM  string
+	testQLogOnce    sync.Once
+	cachedQLogBytes []byte
 )
+
+func buildTestQLogZst(t *testing.T) []byte {
+	t.Helper()
+	testQLogOnce.Do(func() {
+		var raw bytes.Buffer
+		enc := capnp.NewEncoder(&raw)
+
+		msg1, seg1 := capnp.NewSingleSegmentMessage(nil)
+		ev1, err := cereal.NewRootEvent(seg1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ev1.SetLogMonoTime(1000)
+		ds, err := ev1.NewDeviceState()
+		if err != nil {
+			t.Fatal(err)
+		}
+		ds.SetStarted(true)
+		if err := enc.Encode(msg1); err != nil {
+			t.Fatal(err)
+		}
+
+		msg2, seg2 := capnp.NewSingleSegmentMessage(nil)
+		ev2, err := cereal.NewRootEvent(seg2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ev2.SetLogMonoTime(2000)
+		cp, err := ev2.NewCarParams()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cp.SetCarFingerprint("TOYOTA_COROLLA_TSS2"); err != nil {
+			t.Fatal(err)
+		}
+		if err := enc.Encode(msg2); err != nil {
+			t.Fatal(err)
+		}
+
+		var compressed bytes.Buffer
+		zw, err := zstd.NewWriter(&compressed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := zw.Write(raw.Bytes()); err != nil {
+			t.Fatal(err)
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		cachedQLogBytes = compressed.Bytes()
+	})
+	return cachedQLogBytes
+}
 
 func genRSAKeyPEM(t *testing.T) (*rsa.PrivateKey, string) {
 	t.Helper()
@@ -197,16 +261,16 @@ func TestAuthZMatrix(t *testing.T) {
 	pubFull := env.dongle + "|" + env.pubRouteID
 
 	type caseSpec struct {
-		name      string
-		method    string
-		path      string
-		body      string
-		anon      int
-		guest     int
-		otherDev  int
-		owner     int
-		admin     int
-		mediaTok  int
+		name     string
+		method   string
+		path     string
+		body     string
+		anon     int
+		guest    int
+		otherDev int
+		owner    int
+		admin    int
+		mediaTok int
 	}
 
 	cases := []caseSpec{
@@ -262,6 +326,14 @@ func TestAuthZMatrix(t *testing.T) {
 		{
 			name: "private route segments", method: "GET", path: "/v1/route/" + privFull + "/segments",
 			anon: 401, guest: 403, otherDev: 403, owner: 200, admin: 200, mediaTok: 401,
+		},
+		{
+			name: "private route qlog inspector", method: "GET", path: "/v1/route/" + privFull + "/qlog?segment=0",
+			anon: 401, guest: 403, otherDev: 403, owner: 200, admin: 200, mediaTok: 401,
+		},
+		{
+			name: "public route qlog inspector (NEVER anon/scoped)", method: "GET", path: "/v1/route/" + pubFull + "/qlog?segment=0",
+			anon: 401, guest: 200, otherDev: 200, owner: 200, admin: 200, mediaTok: 401,
 		},
 		{
 			name: "private route files", method: "GET", path: "/v1/route/" + privFull + "/files",
@@ -530,5 +602,48 @@ func TestFrontendContractCompat(t *testing.T) {
 	env.router.ServeHTTP(pairRec, pairReq)
 	if pairRec.Code != http.StatusNotFound {
 		t.Fatalf("pilotpair unregistered device: got %d, want 404 (%s)", pairRec.Code, pairRec.Body.String())
+	}
+}
+
+func TestRouteQLogInspector(t *testing.T) {
+	env := setupTestEnv(t)
+	privFull := env.dongle + "|" + env.privRouteID
+
+	// Summary mode.
+	rec := env.do("GET", "/v1/route/"+privFull+"/qlog?segment=0", env.ownerToken, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("qlog summary status: %d (%s)", rec.Code, rec.Body.String())
+	}
+	var summary struct {
+		TotalMessages int            `json:"total_messages"`
+		EventTypes    []string       `json:"event_types"`
+		EventCounts   map[string]int `json:"event_counts"`
+		Events        []any          `json:"events"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &summary); err != nil {
+		t.Fatal(err)
+	}
+	if summary.TotalMessages != 2 || summary.EventCounts["carParams"] != 1 || summary.EventCounts["deviceState"] != 1 || len(summary.Events) != 0 {
+		t.Fatalf("unexpected qlog summary: %+v", summary)
+	}
+
+	// Filtered mode.
+	frec := env.do("GET", "/v1/route/"+privFull+"/qlog?segment=0&event=carParams&limit=10&offset=0", env.ownerToken, "")
+	if frec.Code != http.StatusOK {
+		t.Fatalf("qlog filtered status: %d (%s)", frec.Code, frec.Body.String())
+	}
+	if !strings.Contains(frec.Body.String(), "TOYOTA_COROLLA_TSS2") {
+		t.Fatalf("expected carParams text to contain TOYOTA_COROLLA_TSS2, got %s", frec.Body.String())
+	}
+
+	// Validation & missing segment.
+	if bad := env.do("GET", "/v1/route/"+privFull+"/qlog?segment=-1", env.ownerToken, ""); bad.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for negative segment, got %d", bad.Code)
+	}
+	if bad := env.do("GET", "/v1/route/"+privFull+"/qlog?segment=abc", env.ownerToken, ""); bad.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid segment, got %d", bad.Code)
+	}
+	if miss := env.do("GET", "/v1/route/"+privFull+"/qlog?segment=99", env.ownerToken, ""); miss.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for missing segment, got %d", miss.Code)
 	}
 }
