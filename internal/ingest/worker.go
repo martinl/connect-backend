@@ -1,6 +1,7 @@
 package ingest
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,8 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/martinl/connect-backend/internal/db"
@@ -74,33 +77,197 @@ func (w *Worker) process(ctx context.Context, job *db.IngestJob) error {
 	case "qcam_probe":
 		return w.probeQCam(ctx, p)
 	case "segment_log":
-		// Verify bounded decompression succeeds; full capnp extraction lands with capnpc-go codegen.
-		obj, err := w.objects.Get(ctx, p.Key, "")
-		if err != nil {
-			return err
+		if strings.HasPrefix(p.Filename, "qlog.") {
+			return w.processQLog(ctx, p)
 		}
-		defer obj.Body.Close()
-		data, err := DecompressBounded(obj.Body, p.Filename, DefaultMaxDecompressedBytes)
-		if err != nil {
-			return err
-		}
-		w.log.Info("segment log fetched and validated", "key", p.Key, "decompressed_bytes", len(data))
-		return nil
+		return w.validateRLog(ctx, p)
 	case "bootlog":
-		obj, err := w.objects.Get(ctx, p.Key, "")
-		if err != nil {
-			return err
-		}
-		defer obj.Body.Close()
-		data, err := DecompressBounded(obj.Body, p.Filename, DefaultMaxDecompressedBytes)
-		if err != nil {
-			return err
-		}
-		w.log.Info("bootlog fetched and validated", "key", p.Key, "decompressed_bytes", len(data))
-		return nil
+		return w.processBootlog(ctx, p)
 	default:
 		return fmt.Errorf("unknown ingest job kind: %s", job.Kind)
 	}
+}
+
+func (w *Worker) processQLog(ctx context.Context, p SegmentJobPayload) error {
+	obj, err := w.objects.Get(ctx, p.Key, "")
+	if err != nil {
+		return err
+	}
+	defer obj.Body.Close()
+
+	data, truncated, err := DecompressBoundedPartial(obj.Body, p.Filename, DefaultMaxDecompressedBytes)
+	if err != nil {
+		return err
+	}
+	if len(data) == 0 {
+		w.log.Warn("skipping empty qlog", "key", p.Key, "truncated", truncated)
+		return nil
+	}
+	if truncated {
+		w.log.Warn("qlog stream truncated; continuing with partial payload", "key", p.Key, "decoded_bytes", len(data))
+	}
+
+	res, err := ParseQLog(data, p.Segment)
+	if errors.Is(err, ErrEmptyLog) {
+		w.log.Warn("skipping qlog with no readable messages", "key", p.Key)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+
+	segStr := strconv.Itoa(p.Segment)
+	coordsKey, err := storage.DerivedSegmentKey(p.DongleID, p.RouteID, segStr, "coords.json")
+	if err != nil {
+		return err
+	}
+	eventsKey, err := storage.DerivedSegmentKey(p.DongleID, p.RouteID, segStr, "events.json")
+	if err != nil {
+		return err
+	}
+
+	coordsBytes, err := json.Marshal(res.Coords)
+	if err != nil {
+		return fmt.Errorf("marshal coords.json: %w", err)
+	}
+	eventsBytes, err := json.Marshal(res.Events)
+	if err != nil {
+		return fmt.Errorf("marshal events.json: %w", err)
+	}
+
+	if err := w.objects.Put(ctx, coordsKey, bytes.NewReader(coordsBytes), int64(len(coordsBytes)), "application/json"); err != nil {
+		return fmt.Errorf("upload coords.json: %w", err)
+	}
+	if err := w.objects.Put(ctx, eventsKey, bytes.NewReader(eventsBytes), int64(len(eventsBytes)), "application/json"); err != nil {
+		return fmt.Errorf("upload events.json: %w", err)
+	}
+
+	hasSprite := false
+	if len(res.Thumbnails) > 0 {
+		spriteBytes, err := BuildSpriteJPEG(res.Thumbnails)
+		if err != nil {
+			w.log.Warn("sprite build failed; continuing without sprite", "key", p.Key, "err", err)
+		} else if len(spriteBytes) > 0 {
+			spriteKey, err := storage.DerivedSegmentKey(p.DongleID, p.RouteID, segStr, "sprite.jpg")
+			if err != nil {
+				return err
+			}
+			if err := w.objects.Put(ctx, spriteKey, bytes.NewReader(spriteBytes), int64(len(spriteBytes)), "image/jpeg"); err != nil {
+				return fmt.Errorf("upload sprite.jpg: %w", err)
+			}
+			hasSprite = true
+		}
+	}
+
+	fullname := p.DongleID + "|" + p.RouteID
+	if err := w.store.UpdateSegmentIngest(ctx, fullname, p.Segment, db.SegmentIngestUpdate{
+		HasCoords:      true,
+		HasEvents:      true,
+		HasSprite:      hasSprite,
+		HasGPS:         res.HasGPS,
+		StartTime:      res.StartTime,
+		EndTime:        res.EndTime,
+		StartLat:       res.StartLat,
+		StartLng:       res.StartLng,
+		EndLat:         res.EndLat,
+		EndLng:         res.EndLng,
+		DistanceMeters: res.DistanceMeters,
+	}); err != nil {
+		return fmt.Errorf("update segment ingest: %w", err)
+	}
+
+	if err := w.store.RecomputeRouteSummary(ctx, fullname, &db.RouteMetadataUpdate{
+		CarFingerprint: res.CarFingerprint,
+		GitBranch:      res.GitBranch,
+		GitCommit:      res.GitCommit,
+		GitRemote:      res.GitRemote,
+		Version:        res.Version,
+	}); err != nil {
+		return fmt.Errorf("recompute route summary: %w", err)
+	}
+
+	if res.DeviceType != "" || res.Version != "" {
+		if err := w.store.UpdateDeviceMetadata(ctx, p.DongleID, res.DeviceType, res.Version); err != nil {
+			return fmt.Errorf("update device metadata: %w", err)
+		}
+	}
+
+	w.log.Info("qlog processed",
+		"key", p.Key,
+		"messages", res.ReadableMessages,
+		"coords", len(res.Coords),
+		"events", len(res.Events),
+		"has_sprite", hasSprite,
+		"distance_m", res.DistanceMeters,
+	)
+	return nil
+}
+
+func (w *Worker) validateRLog(ctx context.Context, p SegmentJobPayload) error {
+	obj, err := w.objects.Get(ctx, p.Key, "")
+	if err != nil {
+		return err
+	}
+	defer obj.Body.Close()
+
+	if err := ValidateCompressedStreamHeader(obj.Body, p.Filename, 64*1024); err != nil {
+		return err
+	}
+	w.log.Info("rlog header validated", "key", p.Key)
+	return nil
+}
+
+func (w *Worker) processBootlog(ctx context.Context, p SegmentJobPayload) error {
+	obj, err := w.objects.Get(ctx, p.Key, "")
+	if err != nil {
+		return err
+	}
+	defer obj.Body.Close()
+
+	data, truncated, err := DecompressBoundedPartial(obj.Body, p.Filename, DefaultMaxDecompressedBytes)
+	if err != nil {
+		return err
+	}
+	if len(data) == 0 {
+		w.log.Warn("skipping empty bootlog", "key", p.Key, "truncated", truncated)
+		return nil
+	}
+	if truncated {
+		w.log.Warn("bootlog stream truncated; continuing with partial payload", "key", p.Key, "decoded_bytes", len(data))
+	}
+
+	res, err := ParseBootlog(data)
+	if errors.Is(err, ErrEmptyLog) {
+		w.log.Warn("skipping bootlog with no readable messages", "key", p.Key)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+
+	derivedKey, err := storage.BootlogDerivedKey(p.DongleID, p.Filename)
+	if err != nil {
+		return err
+	}
+	if err := w.objects.Put(ctx, derivedKey, bytes.NewReader(res.UnlogText), int64(len(res.UnlogText)), "text/plain; charset=utf-8"); err != nil {
+		return fmt.Errorf("upload bootlog unlog: %w", err)
+	}
+	if err := w.store.UpdateDeviceLogUnlog(ctx, p.DongleID, p.Key, derivedKey, res.RecordedAt); err != nil {
+		return fmt.Errorf("update device log unlog: %w", err)
+	}
+	if res.DeviceType != "" || res.Version != "" {
+		if err := w.store.UpdateDeviceMetadata(ctx, p.DongleID, res.DeviceType, res.Version); err != nil {
+			return fmt.Errorf("update device metadata: %w", err)
+		}
+	}
+
+	w.log.Info("bootlog processed",
+		"key", p.Key,
+		"derived_key", derivedKey,
+		"messages", res.ReadableMessages,
+		"unlog_bytes", len(res.UnlogText),
+	)
+	return nil
 }
 
 func (w *Worker) probeQCam(ctx context.Context, p SegmentJobPayload) error {

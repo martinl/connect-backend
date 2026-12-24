@@ -274,6 +274,16 @@ func (s *PostgresStore) UpdateSavedLocations(ctx context.Context, dongleID strin
 	return nil
 }
 
+func (s *PostgresStore) UpdateDeviceMetadata(ctx context.Context, dongleID, deviceType, openpilotVer string) error {
+	_, err := s.pool.Exec(ctx, `
+		UPDATE devices
+		SET device_type = CASE WHEN $2 <> '' THEN $2 ELSE device_type END,
+		    openpilot_ver = CASE WHEN $3 <> '' THEN $3 ELSE openpilot_ver END
+		WHERE dongle_id = $1
+	`, dongleID, deviceType, openpilotVer)
+	return err
+}
+
 func (s *PostgresStore) ResetDeviceData(ctx context.Context, dongleID string) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -480,7 +490,8 @@ func (s *PostgresStore) UpsertSegmentFile(ctx context.Context, fullname string, 
 		VALUES ($1, $2, $3)
 		ON CONFLICT (route_fullname, segment_num) DO UPDATE SET %s = EXCLUDED.%s
 		RETURNING route_fullname, segment_num, qlog_key, rlog_key, qcam_key, fcam_key, dcam_key, ecam_key,
-		          qcam_duration_sec, has_coords, has_events, has_sprite, start_time, end_time, distance_meters
+		          qcam_duration_sec, has_coords, has_events, has_sprite, has_gps,
+		          start_time, end_time, start_lat, start_lng, end_lat, end_lng, distance_meters
 	`, col, col, col)
 	seg, err := scanSegment(s.pool.QueryRow(ctx, q, fullname, segNum, key))
 	if err != nil {
@@ -497,10 +508,108 @@ func (s *PostgresStore) UpdateSegmentQCamDuration(ctx context.Context, fullname 
 	return err
 }
 
+func (s *PostgresStore) UpdateSegmentIngest(ctx context.Context, fullname string, segNum int, upd SegmentIngestUpdate) error {
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO segments (
+			route_fullname, segment_num,
+			has_coords, has_events, has_sprite, has_gps,
+			start_time, end_time, start_lat, start_lng, end_lat, end_lng, distance_meters
+		)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+		ON CONFLICT (route_fullname, segment_num) DO UPDATE SET
+			has_coords      = segments.has_coords OR EXCLUDED.has_coords,
+			has_events      = segments.has_events OR EXCLUDED.has_events,
+			has_sprite      = segments.has_sprite OR EXCLUDED.has_sprite,
+			has_gps         = EXCLUDED.has_gps,
+			start_time      = EXCLUDED.start_time,
+			end_time        = EXCLUDED.end_time,
+			start_lat       = EXCLUDED.start_lat,
+			start_lng       = EXCLUDED.start_lng,
+			end_lat         = EXCLUDED.end_lat,
+			end_lng         = EXCLUDED.end_lng,
+			distance_meters = EXCLUDED.distance_meters
+	`,
+		fullname, segNum,
+		upd.HasCoords, upd.HasEvents, upd.HasSprite, upd.HasGPS,
+		upd.StartTime, upd.EndTime, upd.StartLat, upd.StartLng, upd.EndLat, upd.EndLng, upd.DistanceMeters,
+	)
+	return err
+}
+
+func (s *PostgresStore) RecomputeRouteSummary(ctx context.Context, fullname string, meta *RouteMetadataUpdate) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	rt, err := scanRoute(tx.QueryRow(ctx, `
+		SELECT fullname, dongle_id, route_id, is_public, is_preserved, start_time, end_time,
+		       start_lat, start_lng, end_lat, end_lng, distance_meters, max_segment,
+		       car_fingerprint, git_branch, git_commit, git_remote, version, created_at
+		FROM routes WHERE fullname = $1 FOR UPDATE
+	`, fullname))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+
+	rows, err := tx.Query(ctx, `
+		SELECT route_fullname, segment_num, qlog_key, rlog_key, qcam_key, fcam_key, dcam_key, ecam_key,
+		       qcam_duration_sec, has_coords, has_events, has_sprite, has_gps,
+		       start_time, end_time, start_lat, start_lng, end_lat, end_lng, distance_meters
+		FROM segments
+		WHERE route_fullname = $1
+		ORDER BY segment_num ASC
+	`, fullname)
+	if err != nil {
+		return err
+	}
+	segs, err := scanSegments(rows)
+	rows.Close()
+	if err != nil {
+		return err
+	}
+
+	updated := computeRouteSummary(*rt, segs, meta)
+	_, err = tx.Exec(ctx, `
+		UPDATE routes SET
+			start_time      = $2,
+			end_time        = $3,
+			start_lat       = $4,
+			start_lng       = $5,
+			end_lat         = $6,
+			end_lng         = $7,
+			distance_meters = $8,
+			max_segment     = $9,
+			car_fingerprint = $10,
+			git_branch      = $11,
+			git_commit      = $12,
+			git_remote      = $13,
+			version         = $14
+		WHERE fullname = $1
+	`,
+		fullname,
+		updated.StartTime, updated.EndTime,
+		updated.StartLat, updated.StartLng,
+		updated.EndLat, updated.EndLng,
+		updated.DistanceMeters, updated.MaxSegment,
+		updated.CarFingerprint, updated.GitBranch,
+		updated.GitCommit, updated.GitRemote, updated.Version,
+	)
+	if err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 func (s *PostgresStore) ListRouteSegments(ctx context.Context, fullname string) ([]Segment, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT route_fullname, segment_num, qlog_key, rlog_key, qcam_key, fcam_key, dcam_key, ecam_key,
-		       qcam_duration_sec, has_coords, has_events, has_sprite, start_time, end_time, distance_meters
+		       qcam_duration_sec, has_coords, has_events, has_sprite, has_gps,
+		       start_time, end_time, start_lat, start_lng, end_lat, end_lng, distance_meters
 		FROM segments
 		WHERE route_fullname = $1
 		ORDER BY segment_num ASC
@@ -509,19 +618,7 @@ func (s *PostgresStore) ListRouteSegments(ctx context.Context, fullname string) 
 		return nil, err
 	}
 	defer rows.Close()
-	var out []Segment
-	for rows.Next() {
-		var seg Segment
-		if err := rows.Scan(
-			&seg.RouteFullname, &seg.SegmentNum, &seg.QLogKey, &seg.RLogKey, &seg.QCamKey,
-			&seg.FCamKey, &seg.DCamKey, &seg.ECamKey, &seg.QCamDurationSec,
-			&seg.HasCoords, &seg.HasEvents, &seg.HasSprite, &seg.StartTime, &seg.EndTime, &seg.DistanceMeters,
-		); err != nil {
-			return nil, err
-		}
-		out = append(out, seg)
-	}
-	return out, rows.Err()
+	return scanSegments(rows)
 }
 
 func (s *PostgresStore) CreateDeviceLog(ctx context.Context, log *DeviceLog) (*DeviceLog, error) {
@@ -537,6 +634,16 @@ func (s *PostgresStore) CreateDeviceLog(ctx context.Context, log *DeviceLog) (*D
 		return nil, err
 	}
 	return &out, nil
+}
+
+func (s *PostgresStore) UpdateDeviceLogUnlog(ctx context.Context, dongleID, rawKey, unlogKey string, recordedAt *time.Time) error {
+	_, err := s.pool.Exec(ctx, `
+		UPDATE device_logs
+		SET unlog_key = $3,
+		    recorded_at = COALESCE($4, recorded_at)
+		WHERE dongle_id = $1 AND raw_key = $2
+	`, dongleID, rawKey, unlogKey, recordedAt)
+	return err
 }
 
 func (s *PostgresStore) ListDeviceLogs(ctx context.Context, dongleID, kind string, limit int) ([]DeviceLog, error) {
@@ -705,9 +812,27 @@ func scanSegment(row pgx.Row) (*Segment, error) {
 	if err := row.Scan(
 		&seg.RouteFullname, &seg.SegmentNum, &seg.QLogKey, &seg.RLogKey, &seg.QCamKey,
 		&seg.FCamKey, &seg.DCamKey, &seg.ECamKey, &seg.QCamDurationSec,
-		&seg.HasCoords, &seg.HasEvents, &seg.HasSprite, &seg.StartTime, &seg.EndTime, &seg.DistanceMeters,
+		&seg.HasCoords, &seg.HasEvents, &seg.HasSprite, &seg.HasGPS,
+		&seg.StartTime, &seg.EndTime, &seg.StartLat, &seg.StartLng, &seg.EndLat, &seg.EndLng, &seg.DistanceMeters,
 	); err != nil {
 		return nil, err
 	}
 	return &seg, nil
+}
+
+func scanSegments(rows pgx.Rows) ([]Segment, error) {
+	var out []Segment
+	for rows.Next() {
+		var seg Segment
+		if err := rows.Scan(
+			&seg.RouteFullname, &seg.SegmentNum, &seg.QLogKey, &seg.RLogKey, &seg.QCamKey,
+			&seg.FCamKey, &seg.DCamKey, &seg.ECamKey, &seg.QCamDurationSec,
+			&seg.HasCoords, &seg.HasEvents, &seg.HasSprite, &seg.HasGPS,
+			&seg.StartTime, &seg.EndTime, &seg.StartLat, &seg.StartLng, &seg.EndLat, &seg.EndLng, &seg.DistanceMeters,
+		); err != nil {
+			return nil, err
+		}
+		out = append(out, seg)
+	}
+	return out, rows.Err()
 }

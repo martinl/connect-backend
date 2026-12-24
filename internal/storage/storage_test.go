@@ -41,6 +41,24 @@ func TestKeyValidation(t *testing.T) {
 	if _, err := CrashlogKey("1d3dc3e03047b0c7", "id", "commit", "a/b"); err == nil {
 		t.Fatal("expected crashlog slash to fail")
 	}
+
+	bKey, err := BootlogDerivedKey("1d3dc3e03047b0c7", "2024-02-05--16-22-28.bz2")
+	if err != nil || bKey != "devices/1d3dc3e03047b0c7/boot/derived/2024-02-05--16-22-28.unlog" {
+		t.Fatalf("unexpected bootlog derived key=%q err=%v", bKey, err)
+	}
+	bKeyZst, err := BootlogDerivedKey("1d3dc3e03047b0c7", "2024-02-05--16-22-28.zst")
+	if err != nil || bKeyZst != "devices/1d3dc3e03047b0c7/boot/derived/2024-02-05--16-22-28.unlog" {
+		t.Fatalf("unexpected bootlog derived zst key=%q err=%v", bKeyZst, err)
+	}
+	if _, err := BootlogDerivedKey("../bad", "boot.zst"); err == nil {
+		t.Fatal("expected invalid dongle to fail")
+	}
+	if _, err := BootlogDerivedKey("1d3dc3e03047b0c7", "../evil.zst"); err == nil {
+		t.Fatal("expected bootlog derived traversal to fail")
+	}
+	if ct := ContentTypeForFile("2024-02-05--16-22-28.unlog"); ct != "text/plain; charset=utf-8" {
+		t.Fatalf("unexpected .unlog content type: %q", ct)
+	}
 }
 
 func TestMemoryStoreRangeAndDeletePrefix(t *testing.T) {

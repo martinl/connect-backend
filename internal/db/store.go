@@ -44,6 +44,7 @@ type Store interface {
 	SetDeviceOnline(ctx context.Context, dongleID string, online bool) error
 	UpdateDeviceLocation(ctx context.Context, dongleID string, loc json.RawMessage) error
 	UpdateSavedLocations(ctx context.Context, dongleID string, saved json.RawMessage) error
+	UpdateDeviceMetadata(ctx context.Context, dongleID, deviceType, openpilotVer string) error
 	ResetDeviceData(ctx context.Context, dongleID string) error
 
 	// Device sharing
@@ -61,10 +62,13 @@ type Store interface {
 	GetDeviceStats(ctx context.Context, dongleID string) (*DeviceStatsSummary, error)
 	UpsertSegmentFile(ctx context.Context, fullname string, segNum int, field, key string) (*Segment, error)
 	UpdateSegmentQCamDuration(ctx context.Context, fullname string, segNum int, durationSec float32) error
+	UpdateSegmentIngest(ctx context.Context, fullname string, segNum int, upd SegmentIngestUpdate) error
+	RecomputeRouteSummary(ctx context.Context, fullname string, meta *RouteMetadataUpdate) error
 	ListRouteSegments(ctx context.Context, fullname string) ([]Segment, error)
 
 	// Boot/crash logs
 	CreateDeviceLog(ctx context.Context, log *DeviceLog) (*DeviceLog, error)
+	UpdateDeviceLogUnlog(ctx context.Context, dongleID, rawKey, unlogKey string, recordedAt *time.Time) error
 	ListDeviceLogs(ctx context.Context, dongleID, kind string, limit int) ([]DeviceLog, error)
 
 	// Durable Athena/nav message queue

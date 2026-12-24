@@ -302,6 +302,22 @@ func (m *MemoryStore) UpdateSavedLocations(_ context.Context, dongleID string, s
 	return nil
 }
 
+func (m *MemoryStore) UpdateDeviceMetadata(_ context.Context, dongleID, deviceType, openpilotVer string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	d, ok := m.devices[dongleID]
+	if !ok {
+		return nil
+	}
+	if deviceType != "" {
+		d.DeviceType = deviceType
+	}
+	if openpilotVer != "" {
+		d.OpenpilotVer = openpilotVer
+	}
+	return nil
+}
+
 func (m *MemoryStore) ResetDeviceData(_ context.Context, dongleID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -516,6 +532,49 @@ func (m *MemoryStore) UpdateSegmentQCamDuration(_ context.Context, fullname stri
 	return nil
 }
 
+func (m *MemoryStore) UpdateSegmentIngest(_ context.Context, fullname string, segNum int, upd SegmentIngestUpdate) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.segments[fullname] == nil {
+		m.segments[fullname] = make(map[int]*Segment)
+	}
+	seg := m.segments[fullname][segNum]
+	if seg == nil {
+		seg = &Segment{RouteFullname: fullname, SegmentNum: segNum}
+		m.segments[fullname][segNum] = seg
+	}
+	seg.HasCoords = seg.HasCoords || upd.HasCoords
+	seg.HasEvents = seg.HasEvents || upd.HasEvents
+	seg.HasSprite = seg.HasSprite || upd.HasSprite
+	seg.HasGPS = upd.HasGPS
+	seg.StartTime = cloneTimePtr(upd.StartTime)
+	seg.EndTime = cloneTimePtr(upd.EndTime)
+	seg.StartLat = cloneFloat64Ptr(upd.StartLat)
+	seg.StartLng = cloneFloat64Ptr(upd.StartLng)
+	seg.EndLat = cloneFloat64Ptr(upd.EndLat)
+	seg.EndLng = cloneFloat64Ptr(upd.EndLng)
+	seg.DistanceMeters = upd.DistanceMeters
+	return nil
+}
+
+func (m *MemoryStore) RecomputeRouteSummary(_ context.Context, fullname string, meta *RouteMetadataUpdate) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rt, ok := m.routes[fullname]
+	if !ok {
+		return ErrNotFound
+	}
+	sm := m.segments[fullname]
+	segs := make([]Segment, 0, len(sm))
+	for _, seg := range sm {
+		segs = append(segs, *seg)
+	}
+	sort.Slice(segs, func(i, j int) bool { return segs[i].SegmentNum < segs[j].SegmentNum })
+	updated := computeRouteSummary(*rt, segs, meta)
+	*rt = updated
+	return nil
+}
+
 func (m *MemoryStore) ListRouteSegments(_ context.Context, fullname string) ([]Segment, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -538,6 +597,21 @@ func (m *MemoryStore) CreateDeviceLog(_ context.Context, log *DeviceLog) (*Devic
 	m.logs = append(m.logs, &cp)
 	out := cp
 	return &out, nil
+}
+
+func (m *MemoryStore) UpdateDeviceLogUnlog(_ context.Context, dongleID, rawKey, unlogKey string, recordedAt *time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, l := range m.logs {
+		if l.DongleID == dongleID && l.RawKey == rawKey {
+			uk := unlogKey
+			l.UnlogKey = &uk
+			if recordedAt != nil {
+				l.RecordedAt = cloneTimePtr(recordedAt)
+			}
+		}
+	}
+	return nil
 }
 
 func (m *MemoryStore) ListDeviceLogs(_ context.Context, dongleID, kind string, limit int) ([]DeviceLog, error) {

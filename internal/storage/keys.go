@@ -100,6 +100,24 @@ func BootlogKey(dongleID, file string) (string, error) {
 	return fmt.Sprintf("devices/%s/boot/%s", dongleID, file), nil
 }
 
+// BootlogDerivedKey builds the canonical S3 key for a worker-generated bootlog .unlog asset.
+// Device uploads only accept boot/<token> (no slashes), so boot/derived/ is strictly worker-only.
+func BootlogDerivedKey(dongleID, rawFilename string) (string, error) {
+	if !DongleIDRe.MatchString(dongleID) || !IsSafeToken(rawFilename) {
+		return "", ErrInvalidKey
+	}
+	outName := rawFilename
+	outName = strings.TrimSuffix(outName, ".bz2")
+	outName = strings.TrimSuffix(outName, ".zst")
+	if !strings.HasSuffix(outName, ".unlog") {
+		outName += ".unlog"
+	}
+	if !IsSafeToken(outName) {
+		return "", ErrInvalidKey
+	}
+	return fmt.Sprintf("devices/%s/boot/derived/%s", dongleID, outName), nil
+}
+
 // CrashlogKey builds the canonical S3 key for a device crashlog.
 func CrashlogKey(dongleID, logID, commit, name string) (string, error) {
 	if !DongleIDRe.MatchString(dongleID) || !IsSafeToken(logID) || !IsSafeToken(commit) || !IsSafeToken(name) {
@@ -119,6 +137,8 @@ func ContentTypeForFile(filename string) string {
 		return "application/json"
 	case strings.HasSuffix(filename, ".jpg"), strings.HasSuffix(filename, ".jpeg"):
 		return "image/jpeg"
+	case strings.HasSuffix(filename, ".unlog"):
+		return "text/plain; charset=utf-8"
 	default:
 		return "application/octet-stream"
 	}

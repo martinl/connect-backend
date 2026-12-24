@@ -84,9 +84,36 @@ type Segment struct {
 	HasCoords       bool       `json:"has_coords"`
 	HasEvents       bool       `json:"has_events"`
 	HasSprite       bool       `json:"has_sprite"`
+	HasGPS          bool       `json:"has_gps"`
 	StartTime       *time.Time `json:"start_time,omitempty"`
 	EndTime         *time.Time `json:"end_time,omitempty"`
+	StartLat        *float64   `json:"start_lat,omitempty"`
+	StartLng        *float64   `json:"start_lng,omitempty"`
+	EndLat          *float64   `json:"end_lat,omitempty"`
+	EndLng          *float64   `json:"end_lng,omitempty"`
 	DistanceMeters  float64    `json:"distance_meters"`
+}
+
+type SegmentIngestUpdate struct {
+	HasCoords      bool
+	HasEvents      bool
+	HasSprite      bool
+	HasGPS         bool
+	StartTime      *time.Time
+	EndTime        *time.Time
+	StartLat       *float64
+	StartLng       *float64
+	EndLat         *float64
+	EndLng         *float64
+	DistanceMeters float64
+}
+
+type RouteMetadataUpdate struct {
+	CarFingerprint string
+	GitBranch      string
+	GitCommit      string
+	GitRemote      string
+	Version        string
 }
 
 type DeviceLog struct {
