@@ -13,6 +13,7 @@ Core dependencies (see [go.mod](go.mod)):
 - Auth: `github.com/golang-jwt/jwt/v5`
 - WebSockets (Athena): `github.com/coder/websocket`
 - Compression: `github.com/klauspost/compress`
+- Metrics: `github.com/prometheus/client_golang`
 - Telemetry parsing: `capnproto.org/go/capnp/v3`, `golang.org/x/image`
 
 Go toolchain compatibility: keep `go.mod` aligned with `Dockerfile` (`go 1.27`).
@@ -27,6 +28,7 @@ Go toolchain compatibility: keep `go.mod` aligned with `Dockerfile` (`go 1.27`).
 - `internal/db/` — `Store` interface, `PostgresStore`, `MemoryStore`, embedded SQL migrations (`migrations/`), shared `computeRouteSummary` helper (`route_summary.go`), unit tests (`route_summary_test.go`), and env-gated live Postgres tests (`postgres_integration_test.go`).
 - `internal/ffmpeg/` — Bounded-concurrency and hard-timeout HEVC→MP4 remuxing and `ffprobe` duration probing.
 - `internal/ingest/` — Durable Postgres `SKIP LOCKED` worker (`worker.go`), bounded zstd/bz2 decompression with truncation recovery (`decompress.go`), `qlog` parser (`qlog.go`), `qlog` event inspector (`inspect.go`), `sprite.jpg` stitcher (`sprite.go`), and `bootlog` parser (`bootlog.go`).
+- `internal/metrics/` — Prometheus registry, `chi` route-pattern HTTP middleware, Athena/upload/ingest metrics, and `/metrics` handler (internal `:9090` only).
 - `internal/storage/` — Streaming `ObjectStore` (`s3.go` with `WhenRequired` checksum config, `memory.go`), strict path/key allowlist builders (`keys.go`), mock S3 protocol tests (`s3_test.go`), and env-gated live S3 tests (`s3_integration_test.go`).
 - `deploy/k8s/` — Kustomize base manifests (Deployment with `/tmp` `sizeLimit`, Service, ConfigMap, Gateway API HTTPRoutes, optional `postgres-cnpg.yaml`, `externalsecret.example.yaml`) and staging overlay (`overlays/staging/`).
 

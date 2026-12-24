@@ -12,6 +12,7 @@ import (
 	"github.com/martinl/connect-backend/internal/auth"
 	"github.com/martinl/connect-backend/internal/config"
 	"github.com/martinl/connect-backend/internal/db"
+	"github.com/martinl/connect-backend/internal/metrics"
 	"github.com/martinl/connect-backend/internal/storage"
 )
 
@@ -64,6 +65,7 @@ func (s *Server) Router() chi.Router {
 	r := chi.NewRouter()
 
 	r.Use(middleware.RequestID)
+	r.Use(metrics.HTTPMiddleware)
 	r.Use(middleware.Recoverer)
 	r.Use(middleware.StripSlashes)
 	r.Use(s.securityHeaders)

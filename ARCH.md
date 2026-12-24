@@ -44,7 +44,7 @@ flowchart LR
 | Subsystem | Bind / Cadence | Responsibility |
 |---|---|---|
 | **Public API & WebSocket server** | `:3112` (`PORT`) | All REST endpoints, streaming uploads/downloads, and Athena WebSockets (`/ws/{dongle_id}`, `/ws/v2/{dongle_id}`) |
-| **Internal health/readiness server** | `:9090` (`METRICS_PORT`) | `/healthz` and `/readyz` (Postgres ping), kept off the public Gateway API ingress |
+| **Internal metrics/health server** | `:9090` (`METRICS_PORT`) | Prometheus `/metrics`, `/healthz`, and `/readyz` (Postgres ping), kept off the public Gateway API ingress |
 | **Athena ping & delivery loop** | Every `10s` | Sends WebSocket pings to connected devices and pops queued offline messages from `device_messages` |
 | **Durable ingest worker** | Every `1s` | Claims pending `ingest_jobs` via `FOR UPDATE SKIP LOCKED` and processes `qlog`, `rlog`, `bootlog`, and `qcam_probe` |
 
@@ -57,6 +57,7 @@ flowchart LR
 - `internal/storage/` — Streaming `ObjectStore` (`S3Store`, `MemoryStore`) and strict key/path allowlist builders (`keys.go`).
 - `internal/cereal/` — Vendored openpilot `.capnp` schemas (`schema/`) and generated `capnpc-go` v3 bindings.
 - `internal/ingest/` — Durable worker (`worker.go`), bounded zstd/bz2 decompression with truncation recovery (`decompress.go`), `qlog` parser (`qlog.go`), `sprite.jpg` stitcher (`sprite.go`), and `bootlog` parser (`bootlog.go`).
+- `internal/metrics/` — Dedicated Prometheus registry, `chi` route-pattern HTTP middleware, Athena/upload/ingest metrics, and `/metrics` handler (internal `:9090` only).
 - `internal/ffmpeg/` — Bounded-concurrency (2 slots) and hard-timeout (`120s` remux, `10s` probe) wrapper around `ffmpeg`/`ffprobe`.
 
 ---
@@ -364,7 +365,7 @@ Regardless of replica count (and especially during rolling restarts), add a `loc
 
 ### Kubernetes Manifests (`deploy/k8s/`)
 - **Gateway API HTTPRoutes**: `openpilot-api` and `openpilot-athena` route to `connect-backend:3112` with `600s` request/backend timeouts (supporting long-lived uploads and Athena WebSockets).
-- **Probes**: Readiness (`/readyz`) and liveness (`/healthz`) target the internal `:9090` port.
+- **Probes & observability**: Readiness (`/readyz`), liveness (`/healthz`), and Prometheus `/metrics` (Go/process collectors, `http_requests_in_flight`, `http_requests_total`, `http_request_duration_seconds` keyed by `chi` route pattern with no query strings, `athena_connected_devices`, `active_uploads`, `upload_bytes_total`, `ingest_jobs_total`, and `ingest_job_duration_seconds`) target the internal `:9090` port and are kept off public Gateway API `HTTPRoute`s. `backend-deployment.yaml` sets `prometheus.io/*` pod annotations, and `deploy/k8s/servicemonitor.yaml` provides an optional Prometheus Operator `ServiceMonitor`.
 - **Scaling transition**: Once the Valkey Sentinel (or pod-to-pod) changes in Section 7 land, switch `backend-deployment.yaml` from `replicas: 1` / `strategy: Recreate` to `replicas: >= 2` / `strategy: RollingUpdate` with a `PodDisruptionBudget`.
 
 ### Pre-Production Checklist
