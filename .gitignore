@@ -1,0 +1,19 @@
+# Binaries
+/bin/
+/connect-backend
+*.exe
+*.test
+*.out
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
+
+# Temp files
+/tmp/

@@ -1,0 +1,18 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: connect-backend-config
+data:
+  APP_ENV: "production"
+  PORT: "3112"
+  METRICS_PORT: "9090"
+  API_ENDPOINT: "https://api.example.com"
+  WS_ENDPOINT: "wss://athena.example.com"
+  FRONTEND_URL: "https://connect.example.com"
+  S3_ENDPOINT: "http://ceph-rgw.storage.svc.cluster.local:80"
+  S3_REGION: "us-east-1"
+  S3_BUCKET: "openpilot"
+  S3_PATH_STYLE: "true"
+  COOKIE_NAME: "jwt"
+  REGISTRATION_ENABLED: "true"
+  OAUTH_ALLOW_LOCALHOST: "false"
