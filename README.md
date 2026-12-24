@@ -1,6 +1,6 @@
 # connect-backend
 
-[![CI](https://github.com/martinl/connect-backend/actions/workflows/ci.yml/badge.svg)](https://github.com/martinl/connect-backend/actions/workflows/ci.yml)
+[![CI](https://github.com/martinl/connect-backend/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/martinl/connect-backend/actions/workflows/ci.yml)
 [![Coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/martinl/connect-backend/badges/coverage.json)](https://github.com/martinl/connect-backend/actions/workflows/ci.yml)
 
 Clean-sheet Go v2 backend for self-hosted openpilot Connect, replacing the legacy Rust `openpilot-backend`, `minikeyvalue`, and Redis/Sidekiq stack.
