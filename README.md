@@ -31,6 +31,7 @@ Clean-sheet Go v2 backend for self-hosted openpilot Connect, replacing the legac
 | `Dockerfile` | Multi-stage `golang:1.27-alpine` → `alpine:3.21` non-root static build (`CGO_ENABLED=0`, includes `ffmpeg`) |
 | `go.mod` / `go.sum` | Go 1.27 module dependencies and checksums |
 | `.gitignore` | Ignores `/bin/`, build artifacts, `.env*` (except `.env.example`), OS/editor files, and `/tmp/` |
+| `.pre-commit-config.yaml` | Pre-commit hooks: whitespace/EOF/YAML/JSON checks, `gitleaks`, `hadolint`, `gofmt`, and `go vet` |
 | `.github/workflows/ci.yml` | GitHub Actions CI: YAML lint, `go vet`, `go test -race` (live Postgres), coverage report/50% gate & orphan `badges` branch publish, `go build`, `govulncheck`, Trivy scan, and GHCR publish |
 
 ### Entrypoint (`cmd/server/`)
@@ -193,6 +194,10 @@ Clean-sheet Go v2 backend for self-hosted openpilot Connect, replacing the legac
 go vet ./...
 go test -race ./...
 CGO_ENABLED=0 go build -o bin/connect-backend ./cmd/server
+
+# Install and run pre-commit hooks (requires brew install pre-commit hadolint)
+pre-commit install
+pre-commit run --all-files
 
 # Regenerate Cap'n Proto bindings (requires capnp + capnpc-go matching go.mod)
 go generate ./internal/cereal/...

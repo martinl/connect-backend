@@ -32,23 +32,23 @@ import (
 const testSecret = "0123456789abcdef0123456789abcdef"
 
 type testEnv struct {
-	srv          *Server
-	router       http.Handler
-	store        *db.MemoryStore
-	objects      *storage.MemoryStore
-	tokens       *auth.TokenService
-	dongle       string
-	otherDongle  string
-	pubRouteID   string
-	privRouteID  string
-	ownerToken   string
-	guestToken   string
-	adminToken   string
-	deviceToken  string
-	otherDevTok  string
-	mediaToken   string
-	uploadToken  string
-	deviceKey    *rsa.PrivateKey
+	srv         *Server
+	router      http.Handler
+	store       *db.MemoryStore
+	objects     *storage.MemoryStore
+	tokens      *auth.TokenService
+	dongle      string
+	otherDongle string
+	pubRouteID  string
+	privRouteID string
+	ownerToken  string
+	guestToken  string
+	adminToken  string
+	deviceToken string
+	otherDevTok string
+	mediaToken  string
+	uploadToken string
+	deviceKey   *rsa.PrivateKey
 }
 
 func setupTestEnv(t *testing.T) *testEnv {
@@ -261,16 +261,16 @@ func TestAuthZMatrix(t *testing.T) {
 	pubFull := env.dongle + "|" + env.pubRouteID
 
 	type caseSpec struct {
-		name      string
-		method    string
-		path      string
-		body      string
-		anon      int
-		guest     int
-		otherDev  int
-		owner     int
-		admin     int
-		mediaTok  int
+		name     string
+		method   string
+		path     string
+		body     string
+		anon     int
+		guest    int
+		otherDev int
+		owner    int
+		admin    int
+		mediaTok int
 	}
 
 	cases := []caseSpec{
