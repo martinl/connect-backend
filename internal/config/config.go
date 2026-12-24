@@ -149,15 +149,23 @@ func (c *Config) IsAllowedOAuthRedirect(rawHost string) bool {
 	return false
 }
 
-// BuildOAuthRedirectURL parses a "service,<host>" state string and returns the safe redirect URL.
+// BuildOAuthRedirectURL parses a "service,<host>" or "service,<host>,<nonce>" state string
+// and returns the safe redirect URL.
 func (c *Config) BuildOAuthRedirectURL(state, code string) (string, bool) {
 	parts := strings.Split(state, ",")
-	if len(parts) != 2 || parts[0] != "service" {
+	if (len(parts) != 2 && len(parts) != 3) || parts[0] != "service" {
 		return "", false
 	}
 	authority, ok := extractAuthority(parts[1])
 	if !ok || !c.IsAllowedOAuthRedirect(authority) {
 		return "", false
+	}
+	var nonce string
+	if len(parts) == 3 {
+		nonce = parts[2]
+		if !isSafeOAuthNonce(nonce) {
+			return "", false
+		}
 	}
 	scheme := "https"
 	if strings.HasPrefix(authority, "localhost") || strings.HasPrefix(authority, "127.0.0.1") {
@@ -171,8 +179,25 @@ func (c *Config) BuildOAuthRedirectURL(state, code string) (string, bool) {
 	q := u.Query()
 	q.Set("provider", "h")
 	q.Set("code", code)
+	if nonce != "" {
+		q.Set("nonce", nonce)
+	}
 	u.RawQuery = q.Encode()
 	return u.String(), true
+}
+
+func isSafeOAuthNonce(s string) bool {
+	if len(s) == 0 || len(s) > 128 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 func extractAuthority(raw string) (string, bool) {

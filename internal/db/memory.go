@@ -445,9 +445,12 @@ func (m *MemoryStore) DeleteRoute(_ context.Context, fullname string) error {
 	return nil
 }
 
-func (m *MemoryStore) ListDeviceRoutes(_ context.Context, dongleID string, preservedOnly bool, limit int) ([]Route, error) {
+func (m *MemoryStore) ListDeviceRoutes(_ context.Context, dongleID string, preservedOnly bool, limit, offset int) ([]Route, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	if offset < 0 {
+		offset = 0
+	}
 	var out []Route
 	for _, r := range m.routes {
 		if r.DongleID != dongleID {
@@ -459,6 +462,10 @@ func (m *MemoryStore) ListDeviceRoutes(_ context.Context, dongleID string, prese
 		out = append(out, *r)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	if offset >= len(out) {
+		return []Route{}, nil
+	}
+	out = out[offset:]
 	if limit > 0 && len(out) > limit {
 		out = out[:limit]
 	}
@@ -474,11 +481,21 @@ func (m *MemoryStore) GetDeviceStats(_ context.Context, dongleID string) (*Devic
 		if r.DongleID != dongleID {
 			continue
 		}
+		var mins int64
+		if r.StartTime != nil && r.EndTime != nil {
+			mins = int64(r.EndTime.Sub(*r.StartTime).Minutes())
+		}
 		s.AllRoutes++
 		s.AllMeters += r.DistanceMeters
-		if r.CreatedAt.After(weekAgo) {
+		s.AllMinutes += mins
+		ref := r.CreatedAt
+		if r.StartTime != nil {
+			ref = *r.StartTime
+		}
+		if ref.After(weekAgo) {
 			s.WeekRoutes++
 			s.WeekMeters += r.DistanceMeters
+			s.WeekMinutes += mins
 		}
 	}
 	if d, ok := m.devices[dongleID]; ok {
@@ -644,6 +661,18 @@ func (m *MemoryStore) EnqueueDeviceMessage(_ context.Context, dongleID string, p
 	m.messages = append(m.messages, msg)
 	cp := *msg
 	return &cp, nil
+}
+
+func (m *MemoryStore) ListPendingDeviceMessages(_ context.Context, dongleID string) ([]DeviceMessage, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]DeviceMessage, 0)
+	for _, msg := range m.messages {
+		if msg.DongleID == dongleID && msg.DeliveredAt == nil {
+			out = append(out, *msg)
+		}
+	}
+	return out, nil
 }
 
 func (m *MemoryStore) PopNextDeviceMessage(_ context.Context, dongleID string) (*DeviceMessage, error) {

@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,7 +28,10 @@ func (s *Server) handleGetRoute(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, s.formatRoute(*rt))
+	segs, _ := s.store.ListRouteSegments(r.Context(), fullname)
+	sig, _ := s.mintMediaToken(r, rt.DongleID)
+	exp := time.Now().UTC().Add(mediaTokenTTL).Unix()
+	writeJSON(w, http.StatusOK, s.formatRoute(*rt, segs, sig, exp))
 }
 
 func (s *Server) handlePatchRoute(w http.ResponseWriter, r *http.Request) {
@@ -41,17 +45,154 @@ func (s *Server) handlePatchRoute(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, s.formatRoute(*rt))
+	segs, _ := s.store.ListRouteSegments(r.Context(), fullname)
+	sig, _ := s.mintMediaToken(r, rt.DongleID)
+	exp := time.Now().UTC().Add(mediaTokenTTL).Unix()
+	writeJSON(w, http.StatusOK, s.formatRoute(*rt, segs, sig, exp))
+}
+
+func (s *Server) handlePreserveRoute(preserved bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		fullname := routeParamFullname(r)
+		rt, err := s.store.PatchRoute(r.Context(), fullname, db.RoutePatch{IsPreserved: &preserved})
+		if err != nil {
+			writeStoreError(w, err)
+			return
+		}
+		segs, _ := s.store.ListRouteSegments(r.Context(), fullname)
+		sig, _ := s.mintMediaToken(r, rt.DongleID)
+		exp := time.Now().UTC().Add(mediaTokenTTL).Unix()
+		resp := s.formatRoute(*rt, segs, sig, exp)
+		// Satisfy both comma-openapi.json (SuccessInteger) and openpilot-frontend (Route).
+		resp["success"] = 1
+		writeJSON(w, http.StatusOK, resp)
+	}
 }
 
 func (s *Server) handleGetRouteSegments(w http.ResponseWriter, r *http.Request) {
 	fullname := routeParamFullname(r)
+	rt, err := s.store.GetRoute(r.Context(), fullname)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
 	segs, err := s.store.ListRouteSegments(r.Context(), fullname)
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, segs)
+	baseURL := fmt.Sprintf("%s/connectdata/%s/%s", s.cfg.APIEndpoint, rt.DongleID, rt.RouteID)
+	routeStartMS := rt.CreatedAt.UnixMilli()
+	if rt.StartTime != nil {
+		routeStartMS = rt.StartTime.UnixMilli()
+	}
+	out := make([]map[string]any, 0, len(segs))
+	for _, seg := range segs {
+		segStartMS := routeStartMS + int64(seg.SegmentNum)*60_000
+		if seg.StartTime != nil {
+			segStartMS = seg.StartTime.UnixMilli()
+		}
+		segEndMS := segStartMS + 60_000
+		if seg.EndTime != nil {
+			segEndMS = seg.EndTime.UnixMilli()
+		}
+		procStatus := func(key *string, processed bool) int {
+			if key == nil {
+				return -1
+			}
+			if processed {
+				return 40
+			}
+			return 10
+		}
+		m := map[string]any{
+			"canonical_name":        fmt.Sprintf("%s--%d", rt.Fullname, seg.SegmentNum),
+			"number":                seg.SegmentNum,
+			"canonical_route_name":  rt.Fullname,
+			"dongle_id":             rt.DongleID,
+			"create_time":           rt.CreatedAt.Unix(),
+			"start_time_utc_millis": segStartMS,
+			"end_time_utc_millis":   segEndMS,
+			"url":                   fmt.Sprintf("%s/%d", baseURL, seg.SegmentNum),
+			"length":                seg.DistanceMeters / 1609.344,
+			"can":                   false,
+			"hpgps":                 seg.HasGPS,
+			"radar":                 false,
+			"devicetype":            7,
+			"proc_log":              procStatus(seg.RLogKey, false),
+			"proc_qlog":             procStatus(seg.QLogKey, seg.HasCoords || seg.HasEvents),
+			"proc_camera":           procStatus(seg.FCamKey, false),
+			"proc_dcamera":          procStatus(seg.DCamKey, false),
+			"passive":               false,
+			"version":               rt.Version,
+			"git_commit":            rt.GitCommit,
+			"git_branch":            rt.GitBranch,
+			"git_remote":            rt.GitRemote,
+			"git_dirty":             false,
+			"has_coords":            seg.HasCoords,
+			"has_events":            seg.HasEvents,
+			"has_sprite":            seg.HasSprite,
+			"has_gps":               seg.HasGPS,
+		}
+		if seg.QCamDurationSec != nil {
+			m["qcam_duration_sec"] = *seg.QCamDurationSec
+		}
+		out = append(out, m)
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleListDeviceRoutesSegments(w http.ResponseWriter, r *http.Request) {
+	dongleID := chi.URLParam(r, "dongle_id")
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	startMS, hasStart := parseOptionalInt64(r.URL.Query().Get("start"))
+	endMS, hasEnd := parseOptionalInt64(r.URL.Query().Get("end"))
+
+	routes, err := s.store.ListDeviceRoutes(r.Context(), dongleID, false, limit, 0)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	sig, _ := s.mintMediaToken(r, dongleID)
+	exp := time.Now().UTC().Add(mediaTokenTTL).Unix()
+
+	out := make([]map[string]any, 0, len(routes))
+	for _, rt := range routes {
+		refMS := rt.CreatedAt.UnixMilli()
+		if rt.StartTime != nil {
+			refMS = rt.StartTime.UnixMilli()
+		}
+		if hasStart && refMS < startMS {
+			continue
+		}
+		if hasEnd && refMS > endMS {
+			continue
+		}
+		segs, _ := s.store.ListRouteSegments(r.Context(), rt.Fullname)
+		formatted := s.formatRoute(rt, segs, sig, exp)
+
+		segNums := make([]int, 0, len(segs))
+		segStarts := make([]int64, 0, len(segs))
+		segEnds := make([]int64, 0, len(segs))
+		for _, seg := range segs {
+			segNums = append(segNums, seg.SegmentNum)
+			sStart := refMS + int64(seg.SegmentNum)*60_000
+			if seg.StartTime != nil {
+				sStart = seg.StartTime.UnixMilli()
+			}
+			sEnd := sStart + 60_000
+			if seg.EndTime != nil {
+				sEnd = seg.EndTime.UnixMilli()
+			}
+			segStarts = append(segStarts, sStart)
+			segEnds = append(segEnds, sEnd)
+		}
+		formatted["segment_numbers"] = segNums
+		formatted["segment_start_times"] = segStarts
+		formatted["segment_end_times"] = segEnds
+		out = append(out, formatted)
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) handleGetRouteFiles(w http.ResponseWriter, r *http.Request) {
@@ -183,38 +324,133 @@ func (s *Server) mintMediaToken(r *http.Request, dongleID string) (string, error
 	return s.tokens.IssueScopedToken(identity, "media:"+dongleID, mediaTokenTTL)
 }
 
-func (s *Server) formatRoutes(_ *http.Request, routes []db.Route) []map[string]any {
+func (s *Server) formatRoutes(r *http.Request, routes []db.Route) []map[string]any {
 	out := make([]map[string]any, 0, len(routes))
+	sigByDongle := make(map[string]string)
+	exp := time.Now().UTC().Add(mediaTokenTTL).Unix()
 	for _, rt := range routes {
-		out = append(out, s.formatRoute(rt))
+		sig, ok := sigByDongle[rt.DongleID]
+		if !ok {
+			sig, _ = s.mintMediaToken(r, rt.DongleID)
+			sigByDongle[rt.DongleID] = sig
+		}
+		segs, _ := s.store.ListRouteSegments(r.Context(), rt.Fullname)
+		out = append(out, s.formatRoute(rt, segs, sig, exp))
 	}
 	return out
 }
 
-func (s *Server) formatRoute(rt db.Route) map[string]any {
+func (s *Server) formatRoute(rt db.Route, segs []db.Segment, shareSig string, shareExp int64) map[string]any {
 	// URLs are built dynamically from API_ENDPOINT — never stored in the DB.
 	baseURL := fmt.Sprintf("%s/connectdata/%s/%s", s.cfg.APIEndpoint, rt.DongleID, rt.RouteID)
-	return map[string]any{
-		"fullname":        rt.Fullname,
-		"dongle_id":       rt.DongleID,
-		"route_id":        rt.RouteID,
-		"url":             baseURL,
-		"is_public":       rt.IsPublic,
-		"is_preserved":    rt.IsPreserved,
-		"start_time":      rt.StartTime,
-		"end_time":        rt.EndTime,
-		"start_lat":       rt.StartLat,
-		"start_lng":       rt.StartLng,
-		"end_lat":         rt.EndLat,
-		"end_lng":         rt.EndLng,
-		"length":          rt.DistanceMeters / 1609.344,
-		"distance_meters": rt.DistanceMeters,
-		"max_segment":     rt.MaxSegment,
-		"platform":        rt.CarFingerprint,
-		"git_branch":      rt.GitBranch,
-		"git_commit":      rt.GitCommit,
-		"version":         rt.Version,
+
+	startTime := rt.CreatedAt
+	if rt.StartTime != nil {
+		startTime = *rt.StartTime
 	}
+	endTime := startTime
+	if rt.EndTime != nil {
+		endTime = *rt.EndTime
+	}
+
+	maxQLog, maxQCam, maxLog, maxCam, maxDCam, maxECam := -1, -1, -1, -1, -1, -1
+	procQLog, procQCam, procLog, procCam := -1, -1, -1, -1
+	hpgps := false
+	for _, seg := range segs {
+		if seg.QLogKey != nil && seg.SegmentNum > maxQLog {
+			maxQLog = seg.SegmentNum
+		}
+		if seg.QLogKey != nil && (seg.HasCoords || seg.HasEvents) && seg.SegmentNum > procQLog {
+			procQLog = seg.SegmentNum
+		}
+		if seg.QCamKey != nil && seg.SegmentNum > maxQCam {
+			maxQCam = seg.SegmentNum
+		}
+		if seg.QCamKey != nil && seg.QCamDurationSec != nil && seg.SegmentNum > procQCam {
+			procQCam = seg.SegmentNum
+		}
+		if seg.RLogKey != nil && seg.SegmentNum > maxLog {
+			maxLog = seg.SegmentNum
+		}
+		if seg.FCamKey != nil && seg.SegmentNum > maxCam {
+			maxCam = seg.SegmentNum
+		}
+		if seg.DCamKey != nil && seg.SegmentNum > maxDCam {
+			maxDCam = seg.SegmentNum
+		}
+		if seg.ECamKey != nil && seg.SegmentNum > maxECam {
+			maxECam = seg.SegmentNum
+		}
+		if seg.HasGPS {
+			hpgps = true
+		}
+	}
+
+	m := map[string]any{
+		"fullname":              rt.Fullname,
+		"dongle_id":             rt.DongleID,
+		"route_id":              rt.RouteID,
+		"user_id":               rt.DongleID,
+		"create_time":           rt.CreatedAt.Unix(),
+		"url":                   baseURL,
+		"share_sig":             shareSig,
+		"share_exp":             strconv.FormatInt(shareExp, 10),
+		"share_expiry":          shareExp,
+		"is_public":             rt.IsPublic,
+		"is_preserved":          rt.IsPreserved,
+		"start_time":            startTime.Unix(),
+		"end_time":              endTime.Unix(),
+		"start_time_utc_millis": startTime.UnixMilli(),
+		"end_time_utc_millis":   endTime.UnixMilli(),
+		"length":                rt.DistanceMeters / 1609.344,
+		"distance_meters":       rt.DistanceMeters,
+		"devicetype":            7,
+		"can":                   false,
+		"hpgps":                 hpgps,
+		"radar":                 false,
+		"passive":               false,
+		"max_segment":           rt.MaxSegment,
+		"maxqlog":               maxQLog,
+		"maxqcamera":            maxQCam,
+		"maxlog":                maxLog,
+		"maxcamera":             maxCam,
+		"maxdcamera":            maxDCam,
+		"maxecamera":            maxECam,
+		"procqlog":              procQLog,
+		"procqcamera":           procQCam,
+		"proclog":               procLog,
+		"proccamera":            procCam,
+		"platform":              rt.CarFingerprint,
+		"git_branch":            rt.GitBranch,
+		"git_commit":            rt.GitCommit,
+		"git_remote":            rt.GitRemote,
+		"git_dirty":             false,
+		"version":               rt.Version,
+	}
+	if rt.StartLat != nil {
+		m["start_lat"] = *rt.StartLat
+	}
+	if rt.StartLng != nil {
+		m["start_lng"] = *rt.StartLng
+	}
+	if rt.EndLat != nil {
+		m["end_lat"] = *rt.EndLat
+	}
+	if rt.EndLng != nil {
+		m["end_lng"] = *rt.EndLng
+	}
+	return m
+}
+
+func parseOptionalInt64(raw string) (int64, bool) {
+	if raw == "" {
+		return 0, false
+	}
+	v, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return v, true
 }
 
 func fileBase(key string) string {

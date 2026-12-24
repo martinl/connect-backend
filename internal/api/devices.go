@@ -75,6 +75,36 @@ func (s *Server) handleGetICEServers(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, servers)
 }
 
+func (s *Server) handleGetMeTurn(w http.ResponseWriter, r *http.Request) {
+	u := auth.FromContext(r.Context()).User
+	servers := []map[string]any{
+		{"urls": []string{s.cfg.StunURL}},
+	}
+	if s.cfg.TurnURL != "" && s.cfg.TurnSecret != "" {
+		username, credential := auth.GenerateTURNCredentials(s.cfg.TurnSecret, u.ID.String(), 24*time.Hour)
+		servers = append(servers, map[string]any{
+			"urls":       []string{s.cfg.TurnURL},
+			"username":   username,
+			"credential": credential,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"iceServers": servers})
+}
+
+func (s *Server) handleGetAthenaOfflineQueue(w http.ResponseWriter, r *http.Request) {
+	dongleID := chi.URLParam(r, "dongle_id")
+	msgs, err := s.store.ListPendingDeviceMessages(r.Context(), dongleID)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	out := make([]json.RawMessage, 0, len(msgs))
+	for _, m := range msgs {
+		out = append(out, m.Payload)
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
 func (s *Server) handleGetDevice(w http.ResponseWriter, r *http.Request) {
 	dongleID := chi.URLParam(r, "dongle_id")
 	d, err := s.store.GetDevice(r.Context(), dongleID)
@@ -112,12 +142,12 @@ func (s *Server) handleGetDeviceStats(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"all": map[string]any{
-			"distance": st.AllMeters / 1000.0,
+			"distance": st.AllMeters / 1609.344,
 			"minutes":  st.AllMinutes,
 			"routes":   st.AllRoutes,
 		},
 		"week": map[string]any{
-			"distance": st.WeekMeters / 1000.0,
+			"distance": st.WeekMeters / 1609.344,
 			"minutes":  st.WeekMinutes,
 			"routes":   st.WeekRoutes,
 		},
@@ -133,12 +163,12 @@ func (s *Server) handleGetDeviceLocation(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if len(d.LastLocation) == 0 {
-		writeJSON(w, http.StatusOK, map[string]any{"dongle_id": dongleID})
+		writeJSON(w, http.StatusOK, map[string]string{"error": "Location unavailable"})
 		return
 	}
 	var loc map[string]any
 	if err := json.Unmarshal(d.LastLocation, &loc); err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"dongle_id": dongleID})
+		writeJSON(w, http.StatusOK, map[string]string{"error": "Location unavailable"})
 		return
 	}
 	loc["dongle_id"] = dongleID
@@ -151,7 +181,7 @@ func (s *Server) handleUnpairDevice(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]bool{"success": true})
+	writeJSON(w, http.StatusOK, map[string]int{"success": 1})
 }
 
 func (s *Server) handleSetFirehose(w http.ResponseWriter, r *http.Request) {
@@ -179,9 +209,13 @@ func (s *Server) handleListDeviceUsers(w http.ResponseWriter, r *http.Request) {
 	}
 	users := make([]map[string]string, 0, len(shares))
 	for _, sh := range shares {
-		users = append(users, map[string]string{"email": sh.Email, "permission": sh.Role})
+		perm := "read_access"
+		if sh.Role == "owner" {
+			perm = "owner"
+		}
+		users = append(users, map[string]string{"email": sh.Email, "permission": perm})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"users": users})
+	writeJSON(w, http.StatusOK, users)
 }
 
 func (s *Server) handleAddDeviceUser(w http.ResponseWriter, r *http.Request) {
@@ -203,7 +237,7 @@ func (s *Server) handleAddDeviceUser(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]bool{"success": true})
+	writeJSON(w, http.StatusOK, map[string]int{"success": 1})
 }
 
 func (s *Server) handleDelDeviceUser(w http.ResponseWriter, r *http.Request) {
@@ -224,7 +258,7 @@ func (s *Server) handleDelDeviceUser(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]bool{"success": true})
+	writeJSON(w, http.StatusOK, map[string]int{"success": 1})
 }
 
 func (s *Server) handleListDeviceBootlogs(w http.ResponseWriter, r *http.Request) {
@@ -245,7 +279,8 @@ func (s *Server) handleDeviceCloudlogs(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleListDeviceRoutes(w http.ResponseWriter, r *http.Request) {
 	dongleID := chi.URLParam(r, "dongle_id")
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	routes, err := s.store.ListDeviceRoutes(r.Context(), dongleID, false, limit)
+	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+	routes, err := s.store.ListDeviceRoutes(r.Context(), dongleID, false, limit, offset)
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -255,7 +290,7 @@ func (s *Server) handleListDeviceRoutes(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleListPreservedRoutes(w http.ResponseWriter, r *http.Request) {
 	dongleID := chi.URLParam(r, "dongle_id")
-	routes, err := s.store.ListDeviceRoutes(r.Context(), dongleID, true, 100)
+	routes, err := s.store.ListDeviceRoutes(r.Context(), dongleID, true, 100, 0)
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -279,17 +314,37 @@ func (s *Server) handleSetDestination(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"success": true})
+	writeJSON(w, http.StatusOK, map[string]any{"success": true, "saved_next": true})
+}
+
+func unwrapNavDestination(payload json.RawMessage) json.RawMessage {
+	var env struct {
+		Params json.RawMessage `json:"params"`
+	}
+	if err := json.Unmarshal(payload, &env); err == nil && len(env.Params) > 0 && env.Params[0] == '{' {
+		return env.Params
+	}
+	return payload
 }
 
 func (s *Server) handleGetNextDestination(w http.ResponseWriter, r *http.Request) {
 	dongleID := chi.URLParam(r, "dongle_id")
 	msg, err := s.store.PopNextDeviceMessage(r.Context(), dongleID)
 	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{})
+		writeJSON(w, http.StatusOK, "null")
 		return
 	}
-	writeJSON(w, http.StatusOK, msg.Payload)
+	writeJSON(w, http.StatusOK, unwrapNavDestination(msg.Payload))
+}
+
+func (s *Server) handleDeleteNextDestination(w http.ResponseWriter, r *http.Request) {
+	dongleID := chi.URLParam(r, "dongle_id")
+	msg, err := s.store.PopNextDeviceMessage(r.Context(), dongleID)
+	deleted := json.RawMessage(`{"place_name":"","place_details":"","latitude":0,"longitude":0}`)
+	if err == nil {
+		deleted = unwrapNavDestination(msg.Payload)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"success": true, "deleted": deleted})
 }
 
 func (s *Server) handleGetLocations(w http.ResponseWriter, r *http.Request) {
@@ -314,7 +369,45 @@ func (s *Server) handlePutLocations(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &body) {
 		return
 	}
-	if err := s.store.UpdateSavedLocations(r.Context(), dongleID, body); err != nil {
+	trimmed := strings.TrimSpace(string(body))
+	var toSave json.RawMessage
+	if strings.HasPrefix(trimmed, "[") {
+		toSave = body
+	} else {
+		var item map[string]any
+		if err := json.Unmarshal(body, &item); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid location payload")
+			return
+		}
+		d, err := s.store.GetDevice(r.Context(), dongleID)
+		if err != nil {
+			writeStoreError(w, err)
+			return
+		}
+		var existing []map[string]any
+		if len(d.SavedLocations) > 0 {
+			_ = json.Unmarshal(d.SavedLocations, &existing)
+		}
+		var maxID float64
+		for _, loc := range existing {
+			if id, ok := loc["id"].(float64); ok && id > maxID {
+				maxID = id
+			}
+		}
+		item["id"] = int64(maxID) + 1
+		item["dongle_id"] = dongleID
+		if _, ok := item["modified"]; !ok {
+			item["modified"] = time.Now().UTC().Format(time.RFC3339)
+		}
+		existing = append(existing, item)
+		encoded, err := json.Marshal(existing)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to encode locations")
+			return
+		}
+		toSave = encoded
+	}
+	if err := s.store.UpdateSavedLocations(r.Context(), dongleID, toSave); err != nil {
 		writeStoreError(w, err)
 		return
 	}
@@ -323,6 +416,36 @@ func (s *Server) handlePutLocations(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDeleteLocation(w http.ResponseWriter, r *http.Request) {
 	dongleID := chi.URLParam(r, "dongle_id")
+	var req struct {
+		ID *float64 `json:"id"`
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, defaultMaxJSONBodyBytes)).Decode(&req); err == nil && req.ID != nil {
+			d, err := s.store.GetDevice(r.Context(), dongleID)
+			if err != nil {
+				writeStoreError(w, err)
+				return
+			}
+			var existing []map[string]any
+			if len(d.SavedLocations) > 0 {
+				_ = json.Unmarshal(d.SavedLocations, &existing)
+			}
+			filtered := make([]map[string]any, 0, len(existing))
+			for _, loc := range existing {
+				if id, ok := loc["id"].(float64); ok && id == *req.ID {
+					continue
+				}
+				filtered = append(filtered, loc)
+			}
+			encoded, _ := json.Marshal(filtered)
+			if err := s.store.UpdateSavedLocations(r.Context(), dongleID, encoded); err != nil {
+				writeStoreError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]bool{"success": true})
+			return
+		}
+	}
 	if err := s.store.UpdateSavedLocations(r.Context(), dongleID, json.RawMessage(`[]`)); err != nil {
 		writeStoreError(w, err)
 		return
@@ -358,10 +481,31 @@ func (s *Server) handleSetFavorite(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"success": true})
 }
 
+func normalizeOpenAPIDeviceType(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "app", "neo", "panda", "two", "freon", "pc", "three":
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return "three"
+	}
+}
+
 func (s *Server) formatDevice(d db.Device, isOwner bool) map[string]any {
 	var lastPing int64
 	if d.LastPingAt != nil {
 		lastPing = d.LastPingAt.Unix()
+	}
+	var lastGPSTime, lastGPSLat, lastGPSLng, lastGPSAcc, lastGPSSpeed, lastGPSBearing any
+	if len(d.LastLocation) > 0 {
+		var loc map[string]any
+		if err := json.Unmarshal(d.LastLocation, &loc); err == nil {
+			lastGPSTime = loc["time"]
+			lastGPSLat = loc["lat"]
+			lastGPSLng = loc["lng"]
+			lastGPSAcc = loc["accuracy"]
+			lastGPSSpeed = loc["speed"]
+			lastGPSBearing = loc["bearing"]
+		}
 	}
 	return map[string]any{
 		"dongle_id":         d.DongleID,
@@ -376,7 +520,14 @@ func (s *Server) formatDevice(d db.Device, isOwner bool) map[string]any {
 		"prime":             true,
 		"prime_type":        1,
 		"trial_claimed":     false,
-		"device_type":       d.DeviceType,
+		"device_type":       normalizeOpenAPIDeviceType(d.DeviceType),
+		"last_gps_time":     lastGPSTime,
+		"last_gps_lat":      lastGPSLat,
+		"last_gps_lng":      lastGPSLng,
+		"last_gps_accuracy": lastGPSAcc,
+		"last_gps_speed":    lastGPSSpeed,
+		"last_gps_bearing":  lastGPSBearing,
+		"sim_id":            nil,
 		"openpilot_version": d.OpenpilotVer,
 		"online":            d.IsOnline || s.athena.IsOnline(d.DongleID),
 		"storage_bytes":     d.StorageBytes,

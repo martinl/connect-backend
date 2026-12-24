@@ -54,6 +54,9 @@ func NewS3Store(ctx context.Context, cfg S3Config) (*S3Store, error) {
 			o.BaseEndpoint = aws.String(cfg.Endpoint)
 		}
 		o.UsePathStyle = cfg.PathStyle
+		// Ceph RGW / Silo / MinIO reject unsolicited CRC32 trailer checksums sent by aws-sdk-go-v2.
+		o.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
+		o.ResponseChecksumValidation = aws.ResponseChecksumValidationWhenRequired
 	})
 
 	uploader := manager.NewUploader(client, func(u *manager.Uploader) {

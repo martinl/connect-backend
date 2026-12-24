@@ -3,14 +3,17 @@ package api
 import (
 	"bytes"
 	"context"
-	"crypto/rsa"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -212,6 +215,10 @@ func TestAuthZMatrix(t *testing.T) {
 			anon: 401, guest: 200, otherDev: 401, owner: 200, admin: 200, mediaTok: 401,
 		},
 		{
+			name: "user session /v1/me/turn", method: "GET", path: "/v1/me/turn",
+			anon: 401, guest: 200, otherDev: 401, owner: 200, admin: 200, mediaTok: 401,
+		},
+		{
 			name: "admin stats /v1/admin/stats", method: "GET", path: "/v1/admin/stats",
 			anon: 401, guest: 403, otherDev: 401, owner: 403, admin: 200, mediaTok: 401,
 		},
@@ -224,7 +231,24 @@ func TestAuthZMatrix(t *testing.T) {
 			anon: 401, guest: 403, otherDev: 403, owner: 200, admin: 200, mediaTok: 401,
 		},
 		{
+			name: "device patch v1.1", method: "PATCH", path: "/v1.1/devices/" + env.dongle,
+			body: `{"alias":"Updated"}`,
+			anon: 401, guest: 403, otherDev: 403, owner: 200, admin: 200, mediaTok: 401,
+		},
+		{
+			name: "device athena offline queue", method: "GET", path: "/v1/devices/" + env.dongle + "/athena_offline_queue",
+			anon: 401, guest: 403, otherDev: 403, owner: 200, admin: 200, mediaTok: 401,
+		},
+		{
 			name: "device nav next", method: "GET", path: "/v1/navigation/" + env.dongle + "/next",
+			anon: 401, guest: 403, otherDev: 403, owner: 200, admin: 200, mediaTok: 401,
+		},
+		{
+			name: "device nav delete next", method: "DELETE", path: "/v1/navigation/" + env.dongle + "/next",
+			anon: 401, guest: 403, otherDev: 403, owner: 200, admin: 200, mediaTok: 401,
+		},
+		{
+			name: "device routes segments", method: "GET", path: "/v1/devices/" + env.dongle + "/routes_segments",
 			anon: 401, guest: 403, otherDev: 403, owner: 200, admin: 200, mediaTok: 401,
 		},
 		{
@@ -233,6 +257,10 @@ func TestAuthZMatrix(t *testing.T) {
 		},
 		{
 			name: "private route info", method: "GET", path: "/v1/route/" + privFull,
+			anon: 401, guest: 403, otherDev: 403, owner: 200, admin: 200, mediaTok: 401,
+		},
+		{
+			name: "private route segments", method: "GET", path: "/v1/route/" + privFull + "/segments",
 			anon: 401, guest: 403, otherDev: 403, owner: 200, admin: 200, mediaTok: 401,
 		},
 		{
@@ -247,6 +275,14 @@ func TestAuthZMatrix(t *testing.T) {
 		{
 			name: "public route patch (NEVER non-owner)", method: "PATCH", path: "/v1/route/" + pubFull,
 			body: `{"is_public":false}`,
+			anon: 401, guest: 403, otherDev: 403, owner: 200, admin: 200, mediaTok: 401,
+		},
+		{
+			name: "public route preserve POST (NEVER public/scoped)", method: "POST", path: "/v1/route/" + pubFull + "/preserve",
+			anon: 401, guest: 403, otherDev: 403, owner: 200, admin: 200, mediaTok: 401,
+		},
+		{
+			name: "public route preserve DELETE (NEVER public/scoped)", method: "DELETE", path: "/v1/route/" + pubFull + "/preserve",
 			anon: 401, guest: 403, otherDev: 403, owner: 200, admin: 200, mediaTok: 401,
 		},
 		{
@@ -362,5 +398,137 @@ func TestRangeDownloadOnMedia(t *testing.T) {
 	}
 	if rec.Header().Get("Cache-Control") != "private, max-age=31536000" {
 		t.Fatalf("unexpected cache-control: %q", rec.Header().Get("Cache-Control"))
+	}
+}
+
+func TestFrontendContractCompat(t *testing.T) {
+	env := setupTestEnv(t)
+	pubFull := env.dongle + "|" + env.pubRouteID
+	privFull := env.dongle + "|" + env.privRouteID
+
+	// 1. Authorization: JWT null must be treated as unauthenticated on public routes, 401 on private.
+	for _, p := range []string{
+		"/v1/route/" + pubFull + "/",
+		"/v1/route/" + pubFull + "/share_signature",
+		"/v1/route/" + pubFull + "/files",
+	} {
+		rec := env.do("GET", p, "null", "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("JWT null on public %s: got %d, want 200 (%s)", p, rec.Code, rec.Body.String())
+		}
+	}
+	if rec := env.do("GET", "/v1/route/"+privFull+"/", "null", ""); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("JWT null on private route: got %d, want 401", rec.Code)
+	}
+
+	// 2. Trailing slashes route cleanly.
+	for _, p := range []string{
+		"/v1/me/",
+		"/v1/me/devices/",
+		"/v1.1/devices/" + env.dongle + "/",
+		"/v1/route/" + pubFull + "/",
+	} {
+		if rec := env.do("GET", p, env.ownerToken, ""); rec.Code != http.StatusOK {
+			t.Fatalf("trailing slash %s: got %d (%s)", p, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 3. offset pagination on /v1/devices/{dongle}/routes.
+	r0 := env.do("GET", "/v1/devices/"+env.dongle+"/routes?limit=1&offset=0", env.ownerToken, "")
+	r1 := env.do("GET", "/v1/devices/"+env.dongle+"/routes?limit=1&offset=1", env.ownerToken, "")
+	r2 := env.do("GET", "/v1/devices/"+env.dongle+"/routes?limit=1&offset=2", env.ownerToken, "")
+	var page0, page1, page2 []map[string]any
+	_ = json.Unmarshal(r0.Body.Bytes(), &page0)
+	_ = json.Unmarshal(r1.Body.Bytes(), &page1)
+	_ = json.Unmarshal(r2.Body.Bytes(), &page2)
+	if len(page0) != 1 || len(page1) != 1 || len(page2) != 0 {
+		t.Fatalf("unexpected pagination lengths: %d, %d, %d", len(page0), len(page1), len(page2))
+	}
+	if page0[0]["fullname"] == page1[0]["fullname"] {
+		t.Fatalf("offset=0 and offset=1 returned duplicate route %v", page0[0]["fullname"])
+	}
+	if _, ok := page0[0]["share_exp"].(string); !ok {
+		t.Fatalf("expected string share_exp on route, got %#v", page0[0]["share_exp"])
+	}
+	if _, ok := page0[0]["share_expiry"].(float64); !ok {
+		t.Fatalf("expected numeric share_expiry on route, got %#v", page0[0]["share_expiry"])
+	}
+
+	// 4. POST /v1/{dongle}/upload_urls/ includes headers map.
+	upRec := env.do("POST", "/v1/"+env.dongle+"/upload_urls/", env.ownerToken, `{"paths":["2024-02-05--16-00-00--0/qlog.zst"]}`)
+	if upRec.Code != http.StatusOK {
+		t.Fatalf("upload_urls status: %d (%s)", upRec.Code, upRec.Body.String())
+	}
+	var upItems []map[string]any
+	_ = json.Unmarshal(upRec.Body.Bytes(), &upItems)
+	if len(upItems) != 1 {
+		t.Fatalf("expected 1 upload url, got %d", len(upItems))
+	}
+	hdrs, ok := upItems[0]["headers"].(map[string]any)
+	if !ok || hdrs["Content-Type"] != "application/octet-stream" {
+		t.Fatalf("expected headers with Content-Type, got %#v", upItems[0]["headers"])
+	}
+
+	// 5. Athena offline queueing with future expiry returns exact string; without expiry returns 404.
+	if rec := env.do("POST", "/"+env.dongle, env.ownerToken, `{"id":1,"jsonrpc":"2.0","method":"getNetworkMetered"}`); rec.Code != http.StatusNotFound {
+		t.Fatalf("offline RPC without expiry: got %d, want 404", rec.Code)
+	}
+	expiry := time.Now().UTC().Add(time.Hour).Unix()
+	qBody, _ := json.Marshal(map[string]any{
+		"id":      2,
+		"jsonrpc": "2.0",
+		"method":  "uploadFilesToUrls",
+		"expiry":  expiry,
+		"params": []map[string]any{
+			{"fn": "rlog.zst", "url": "https://example.com/put", "headers": map[string]string{}, "allow_cellular": false},
+		},
+	})
+	qRec := env.do("POST", "/"+env.dongle, env.ownerToken, string(qBody))
+	if qRec.Code != http.StatusOK || !strings.Contains(qRec.Body.String(), `"Device offline, message queued"`) {
+		t.Fatalf("offline RPC with expiry: status=%d body=%s", qRec.Code, qRec.Body.String())
+	}
+	queueRec := env.do("GET", "/v1/devices/"+env.dongle+"/athena_offline_queue", env.ownerToken, "")
+	if queueRec.Code != http.StatusOK {
+		t.Fatalf("athena_offline_queue status: %d", queueRec.Code)
+	}
+	var queued []map[string]any
+	_ = json.Unmarshal(queueRec.Body.Bytes(), &queued)
+	if len(queued) != 1 || queued[0]["method"] != "uploadFilesToUrls" {
+		t.Fatalf("unexpected offline queue: %s", queueRec.Body.String())
+	}
+
+	// 6. GET /v1/me/turn returns {"iceServers": [{"urls": [...]}]}.
+	turnRec := env.do("GET", "/v1/me/turn", env.ownerToken, "")
+	if turnRec.Code != http.StatusOK {
+		t.Fatalf("turn status: %d (%s)", turnRec.Code, turnRec.Body.String())
+	}
+	var turnResp struct {
+		ICEServers []struct {
+			URLs []string `json:"urls"`
+		} `json:"iceServers"`
+	}
+	if err := json.Unmarshal(turnRec.Body.Bytes(), &turnResp); err != nil || len(turnResp.ICEServers) == 0 || len(turnResp.ICEServers[0].URLs) == 0 {
+		t.Fatalf("unexpected /v1/me/turn payload: %s", turnRec.Body.String())
+	}
+
+	// 7. POST /v2/pilotpair/ for unregistered device returns 404.
+	unregTok, err := jwt.NewWithClaims(jwt.SigningMethodRS256, auth.PairClaims{
+		Identity: "9999999999999999",
+		Pair:     true,
+		RegisteredClaims: jwt.RegisteredClaims{
+			ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
+		},
+	}).SignedString(env.deviceKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pairForm := url.Values{"pair_token": {unregTok}}.Encode()
+	pairReq := httptest.NewRequest("POST", "/v2/pilotpair/", strings.NewReader(pairForm))
+	pairReq.Header.Set("Authorization", "JWT "+env.ownerToken)
+	pairReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	pairRec := httptest.NewRecorder()
+	env.router.ServeHTTP(pairRec, pairReq)
+	if pairRec.Code != http.StatusNotFound {
+		t.Fatalf("pilotpair unregistered device: got %d, want 404 (%s)", pairRec.Code, pairRec.Body.String())
 	}
 }

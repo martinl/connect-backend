@@ -60,6 +60,20 @@ func TestOAuthRedirectAllowlist(t *testing.T) {
 	if !ok || url != "https://connect.example.com/auth/?code=abc123&provider=h" {
 		t.Fatalf("unexpected redirect URL: ok=%v url=%q", ok, url)
 	}
+	nonceURL, ok := cfg.BuildOAuthRedirectURL("service,connect.example.com,nonce_123-abc.def", "abc123")
+	if !ok || nonceURL != "https://connect.example.com/auth/?code=abc123&nonce=nonce_123-abc.def&provider=h" {
+		t.Fatalf("unexpected nonce redirect URL: ok=%v url=%q", ok, nonceURL)
+	}
+	for _, badState := range []string{
+		"service,connect.example.com,",
+		"service,connect.example.com,bad/nonce",
+		"service,connect.example.com,bad?nonce",
+		"service,connect.example.com,a,extra",
+	} {
+		if _, ok := cfg.BuildOAuthRedirectURL(badState, "abc123"); ok {
+			t.Fatalf("expected invalid state %q to be rejected", badState)
+		}
+	}
 	if _, ok := cfg.BuildOAuthRedirectURL("service,evil.com", "abc123"); ok {
 		t.Fatal("expected open redirect state to be rejected")
 	}

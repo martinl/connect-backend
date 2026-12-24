@@ -409,9 +409,12 @@ func (s *PostgresStore) DeleteRoute(ctx context.Context, fullname string) error 
 	return nil
 }
 
-func (s *PostgresStore) ListDeviceRoutes(ctx context.Context, dongleID string, preservedOnly bool, limit int) ([]Route, error) {
+func (s *PostgresStore) ListDeviceRoutes(ctx context.Context, dongleID string, preservedOnly bool, limit, offset int) ([]Route, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 100
+	}
+	if offset < 0 {
+		offset = 0
 	}
 	query := `
 		SELECT fullname, dongle_id, route_id, is_public, is_preserved, start_time, end_time,
@@ -423,8 +426,8 @@ func (s *PostgresStore) ListDeviceRoutes(ctx context.Context, dongleID string, p
 	if preservedOnly {
 		query += ` AND is_preserved = TRUE`
 	}
-	query += ` ORDER BY start_time DESC NULLS LAST, created_at DESC LIMIT $2`
-	rows, err := s.pool.Query(ctx, query, dongleID, limit)
+	query += ` ORDER BY start_time DESC NULLS LAST, created_at DESC LIMIT $2 OFFSET $3`
+	rows, err := s.pool.Query(ctx, query, dongleID, limit, offset)
 	if err != nil {
 		return nil, err
 	}
@@ -682,6 +685,28 @@ func (s *PostgresStore) EnqueueDeviceMessage(ctx context.Context, dongleID strin
 		return nil, err
 	}
 	return &m, nil
+}
+
+func (s *PostgresStore) ListPendingDeviceMessages(ctx context.Context, dongleID string) ([]DeviceMessage, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, dongle_id, payload, delivered_at, created_at
+		FROM device_messages
+		WHERE dongle_id = $1 AND delivered_at IS NULL
+		ORDER BY id ASC
+	`, dongleID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]DeviceMessage, 0)
+	for rows.Next() {
+		var m DeviceMessage
+		if err := rows.Scan(&m.ID, &m.DongleID, &m.Payload, &m.DeliveredAt, &m.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
 }
 
 func (s *PostgresStore) PopNextDeviceMessage(ctx context.Context, dongleID string) (*DeviceMessage, error) {

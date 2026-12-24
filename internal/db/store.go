@@ -58,7 +58,7 @@ type Store interface {
 	IsRoutePublic(ctx context.Context, fullname string) (bool, error)
 	PatchRoute(ctx context.Context, fullname string, patch RoutePatch) (*Route, error)
 	DeleteRoute(ctx context.Context, fullname string) error
-	ListDeviceRoutes(ctx context.Context, dongleID string, preservedOnly bool, limit int) ([]Route, error)
+	ListDeviceRoutes(ctx context.Context, dongleID string, preservedOnly bool, limit, offset int) ([]Route, error)
 	GetDeviceStats(ctx context.Context, dongleID string) (*DeviceStatsSummary, error)
 	UpsertSegmentFile(ctx context.Context, fullname string, segNum int, field, key string) (*Segment, error)
 	UpdateSegmentQCamDuration(ctx context.Context, fullname string, segNum int, durationSec float32) error
@@ -73,6 +73,7 @@ type Store interface {
 
 	// Durable Athena/nav message queue
 	EnqueueDeviceMessage(ctx context.Context, dongleID string, payload json.RawMessage) (*DeviceMessage, error)
+	ListPendingDeviceMessages(ctx context.Context, dongleID string) ([]DeviceMessage, error)
 	PopNextDeviceMessage(ctx context.Context, dongleID string) (*DeviceMessage, error)
 
 	// Durable ingest job queue

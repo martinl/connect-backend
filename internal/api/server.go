@@ -65,6 +65,7 @@ func (s *Server) Router() chi.Router {
 
 	r.Use(middleware.RequestID)
 	r.Use(middleware.Recoverer)
+	r.Use(middleware.StripSlashes)
 	r.Use(s.securityHeaders)
 	r.Use(s.accessLogRedacted)
 	r.Use(s.corsMiddleware)
@@ -91,6 +92,7 @@ func (s *Server) Router() chi.Router {
 		u.Get("/v1/me/devices", s.handleGetMyDevices)
 		u.Get("/v1/me/jwt", s.handleGetMeJWT)
 		u.Get("/v1/ice_servers", s.handleGetICEServers)
+		u.Get("/v1/me/turn", s.handleGetMeTurn)
 	})
 
 	// --- Superuser-only admin JSON API ---
@@ -108,7 +110,9 @@ func (s *Server) Router() chi.Router {
 		dev.Get("/v1/devices/{dongle_id}", s.handleGetDevice)
 		dev.Patch("/v1/devices/{dongle_id}", s.handlePatchDevice)
 		dev.Get("/v1.1/devices/{dongle_id}", s.handleGetDevice)
+		dev.Patch("/v1.1/devices/{dongle_id}", s.handlePatchDevice)
 		dev.Get("/v1.1/devices/{dongle_id}/stats", s.handleGetDeviceStats)
+		dev.Get("/v1/devices/{dongle_id}/athena_offline_queue", s.handleGetAthenaOfflineQueue)
 		dev.Get("/v1/devices/{dongle_id}/location", s.handleGetDeviceLocation)
 		dev.Post("/v1/devices/{dongle_id}/unpair", s.handleUnpairDevice)
 		dev.Post("/v1/devices/{dongle_id}/firehose", s.handleSetFirehose)
@@ -118,7 +122,7 @@ func (s *Server) Router() chi.Router {
 		dev.Get("/v1/devices/{dongle_id}/bootlogs", s.handleListDeviceBootlogs)
 		dev.Get("/v1/devices/{dongle_id}/cloudlogs", s.handleDeviceCloudlogs)
 		dev.Get("/v1/devices/{dongle_id}/routes", s.handleListDeviceRoutes)
-		dev.Get("/v1/devices/{dongle_id}/routes_segments", s.handleListDeviceRoutes)
+		dev.Get("/v1/devices/{dongle_id}/routes_segments", s.handleListDeviceRoutesSegments)
 		dev.Get("/v1/devices/{dongle_id}/routes/preserved", s.handleListPreservedRoutes)
 
 		// Upload URL minting
@@ -128,6 +132,7 @@ func (s *Server) Router() chi.Router {
 		// Navigation
 		dev.Post("/v1/navigation/{dongle_id}/set_destination", s.handleSetDestination)
 		dev.Get("/v1/navigation/{dongle_id}/next", s.handleGetNextDestination)
+		dev.Delete("/v1/navigation/{dongle_id}/next", s.handleDeleteNextDestination)
 		dev.Get("/v1/navigation/{dongle_id}/locations", s.handleGetLocations)
 		dev.Put("/v1/navigation/{dongle_id}/locations", s.handlePutLocations)
 		dev.Delete("/v1/navigation/{dongle_id}/locations", s.handleDeleteLocation)
@@ -146,13 +151,13 @@ func (s *Server) Router() chi.Router {
 	})
 
 	// --- Route metadata & read endpoints ---
-	r.With(s.policy.RequireRouteRead("", "", "fullname", false)).
+	r.With(s.policy.RequireRouteRead("", "", "fullname", true)).
 		Get("/v1/route/{fullname}", s.handleGetRoute)
-	r.With(s.policy.RequireRouteRead("", "", "fullname", false)).
+	r.With(s.policy.RequireRouteRead("", "", "fullname", true)).
 		Get("/v1/route/{fullname}/files", s.handleGetRouteFiles)
 	r.With(s.policy.RequireRouteRead("", "", "fullname", false)).
 		Get("/v1/route/{fullname}/segments", s.handleGetRouteSegments)
-	r.With(s.policy.RequireRouteRead("", "", "fullname", false)).
+	r.With(s.policy.RequireRouteRead("", "", "fullname", true)).
 		Get("/v1/route/{fullname}/share_signature", s.handleGetShareSignature)
 	// qcamera.m3u8 permits scoped media:<dongle> tokens too.
 	r.With(s.policy.RequireRouteRead("", "", "fullname", true)).
@@ -161,6 +166,10 @@ func (s *Server) Router() chi.Router {
 	// --- Route write/delete endpoints (NEVER public, NEVER scoped tokens) ---
 	r.With(s.policy.RequireRouteWrite("", "", "fullname")).
 		Patch("/v1/route/{fullname}", s.handlePatchRoute)
+	r.With(s.policy.RequireRouteWrite("", "", "fullname")).
+		Post("/v1/route/{fullname}/preserve", s.handlePreserveRoute(true))
+	r.With(s.policy.RequireRouteWrite("", "", "fullname")).
+		Delete("/v1/route/{fullname}/preserve", s.handlePreserveRoute(false))
 	r.With(s.policy.RequireRouteWrite("dongle_id", "route_id", "")).
 		Delete("/connectdata/delete/{dongle_id}/{route_id}", s.handleDeleteRoute)
 

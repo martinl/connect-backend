@@ -90,15 +90,18 @@ func (s *Server) handlePostUploadURLs(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to issue upload token")
 		return
 	}
-	out := make([]map[string]string, 0, len(req.Paths))
+	out := make([]map[string]any, 0, len(req.Paths))
 	for _, p := range req.Paths {
 		transformed, ok := transformUploadPath(p)
 		if !ok {
 			writeError(w, http.StatusBadRequest, "invalid upload path")
 			return
 		}
-		out = append(out, map[string]string{
+		out = append(out, map[string]any{
 			"url": fmt.Sprintf("%s/connectincoming/%s/%s?sig=%s", s.cfg.APIEndpoint, dongleID, transformed, tok),
+			"headers": map[string]string{
+				"Content-Type": "application/octet-stream",
+			},
 		})
 	}
 	writeJSON(w, http.StatusOK, out)

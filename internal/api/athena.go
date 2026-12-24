@@ -155,7 +155,8 @@ func (h *AthenaHub) HandleCommandPOST(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var env struct {
-		ID json.RawMessage `json:"id"`
+		ID     json.RawMessage `json:"id"`
+		Expiry *int64          `json:"expiry"`
 	}
 	if err := json.Unmarshal(body, &env); err != nil || len(env.ID) == 0 {
 		writeError(w, http.StatusBadRequest, "invalid JSON-RPC request")
@@ -166,6 +167,18 @@ func (h *AthenaHub) HandleCommandPOST(w http.ResponseWriter, r *http.Request) {
 	dc, ok := h.devices[dongleID]
 	h.mu.RUnlock()
 	if !ok {
+		if env.Expiry != nil && *env.Expiry > time.Now().Unix() {
+			if _, err := h.store.EnqueueDeviceMessage(r.Context(), dongleID, body); err != nil {
+				writeStoreError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"id":      env.ID,
+				"jsonrpc": "2.0",
+				"result":  "Device offline, message queued",
+			})
+			return
+		}
 		writeError(w, http.StatusNotFound, "device offline")
 		return
 	}

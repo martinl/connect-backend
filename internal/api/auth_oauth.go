@@ -88,6 +88,32 @@ func (s *Server) handlePilotAuth(w http.ResponseWriter, r *http.Request) {
 	serial := q.Get("serial")
 	pubKey := q.Get("public_key")
 	regToken := q.Get("register_token")
+	if (pubKey == "" || regToken == "") && r.Body != nil {
+		var body struct {
+			IMEI          string `json:"imei"`
+			IMEI2         string `json:"imei2"`
+			Serial        string `json:"serial"`
+			PublicKey     string `json:"public_key"`
+			RegisterToken string `json:"register_token"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, defaultMaxJSONBodyBytes)).Decode(&body); err == nil {
+			if imei == "" {
+				imei = body.IMEI
+			}
+			if imei2 == "" {
+				imei2 = body.IMEI2
+			}
+			if serial == "" {
+				serial = body.Serial
+			}
+			if pubKey == "" {
+				pubKey = body.PublicKey
+			}
+			if regToken == "" {
+				regToken = body.RegisterToken
+			}
+		}
+	}
 	if pubKey == "" || regToken == "" {
 		writeError(w, http.StatusBadRequest, "missing public_key or register_token")
 		return
@@ -127,6 +153,10 @@ func (s *Server) handlePilotPair(w http.ResponseWriter, r *http.Request) {
 		return dev.PublicKey, nil
 	})
 	if err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "device not registered")
+			return
+		}
 		writeError(w, http.StatusBadRequest, "invalid pair_token")
 		return
 	}
