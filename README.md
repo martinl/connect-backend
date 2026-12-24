@@ -1,5 +1,8 @@
 # connect-backend
 
+[![CI](https://github.com/martinl/connect-backend/actions/workflows/ci.yml/badge.svg)](https://github.com/martinl/connect-backend/actions/workflows/ci.yml)
+[![Coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/martinl/connect-backend/badges/coverage.json)](https://github.com/martinl/connect-backend/actions/workflows/ci.yml)
+
 Clean-sheet Go v2 backend for self-hosted openpilot Connect, replacing the legacy Rust `openpilot-backend`, `minikeyvalue`, and Redis/Sidekiq stack.
 
 ## Documentation
@@ -28,7 +31,7 @@ Clean-sheet Go v2 backend for self-hosted openpilot Connect, replacing the legac
 | `Dockerfile` | Multi-stage `golang:1.24-alpine` → `alpine:3.21` non-root static build (`CGO_ENABLED=0`, includes `ffmpeg`) |
 | `go.mod` / `go.sum` | Go 1.24 module dependencies and checksums |
 | `.gitignore` | Ignores `/bin/`, build artifacts, `.env*` (except `.env.example`), OS/editor files, and `/tmp/` |
-| `.github/workflows/ci.yml` | GitHub Actions CI: `go vet`, `go test -race`, `go build`, `govulncheck`, Docker build, and Trivy scan |
+| `.github/workflows/ci.yml` | GitHub Actions CI: YAML lint, `go vet`, `go test -race` (live Postgres), coverage report/50% gate & orphan `badges` branch publish, `go build`, `govulncheck`, Trivy scan, and GHCR publish |
 
 ### Entrypoint (`cmd/server/`)
 | File | Purpose |

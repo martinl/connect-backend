@@ -77,7 +77,68 @@ jobs:
       - name: Test with race detector (including live Postgres)
         env:
           TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres_test?sslmode=disable
-        run: go test -race -count=1 ./...
+        run: |
+          COVER_PKGS=$(go list ./... | grep -v '/internal/cereal$' | paste -sd, -)
+          go test -race -count=1 -covermode=atomic -coverpkg="$COVER_PKGS" -coverprofile=coverage.out ./...
+      - name: Publish coverage summary, HTML report & enforce 50% gate
+        run: |
+          go tool cover -html=coverage.out -o coverage.html
+          {
+            echo "### Go Statement Coverage"
+            echo '```'
+            go tool cover -func=coverage.out | tail -n 25
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          python3 - <<'EOF'
+          import json
+          import re
+          import subprocess
+          import sys
+
+          out = subprocess.check_output(["go", "tool", "cover", "-func=coverage.out"], text=True)
+          m = re.search(r"^total:\s+\(statements\)\s+(\d+(?:\.\d+)?)%$", out, re.MULTILINE)
+          if not m:
+              print("ERROR: failed to parse total statement coverage from go tool cover", file=sys.stderr)
+              sys.exit(1)
+
+          pct = float(m.group(1))
+          if pct >= 80.0:
+              color = "brightgreen"
+          elif pct >= 60.0:
+              color = "green"
+          elif pct >= 40.0:
+              color = "yellowgreen"
+          elif pct >= 25.0:
+              color = "yellow"
+          else:
+              color = "orange"
+
+          badge = {
+              "schemaVersion": 1,
+              "label": "coverage",
+              "message": f"{pct:.1f}%",
+              "color": color,
+          }
+          with open("coverage.json", "w", encoding="utf-8") as f:
+              json.dump(badge, f, indent=2)
+              f.write("\n")
+
+          print(f"Total statement coverage: {pct:.1f}% (minimum gate: 50.0%, color: {color})")
+          if pct < 50.0:
+              print(f"ERROR: coverage {pct:.1f}% is below minimum threshold 50.0%", file=sys.stderr)
+              sys.exit(1)
+          EOF
+      - name: Upload coverage artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: go-coverage
+          path: |
+            coverage.out
+            coverage.html
+            coverage.json
+          retention-days: 14
+          if-no-files-found: warn
       - name: Build static binary
         run: CGO_ENABLED=0 go build -o bin/connect-backend ./cmd/server
       - name: govulncheck
@@ -146,3 +207,34 @@ jobs:
           provenance: mode=max
           sbom: true
           cache-from: type=gha,scope=connect-backend
+
+  publish-coverage-badge:
+    name: Publish Coverage Badge
+    needs: [test]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Download coverage artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: go-coverage
+          path: badge-artifact
+      - name: Push coverage.json to orphan badges branch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -f badge-artifact/coverage.json
+          WORKDIR=$(mktemp -d)
+          cp badge-artifact/coverage.json "$WORKDIR/coverage.json"
+          cd "$WORKDIR"
+          git init -b badges
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add coverage.json
+          git commit -m "ci: update coverage badge"
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git push --force origin badges
