@@ -39,6 +39,16 @@ type RouteEvent struct {
 	Data              map[string]any `json:"data"`
 }
 
+// DeviceLocation matches the OpenAPI DeviceLocation schema for devices.last_location.
+type DeviceLocation struct {
+	Lat      float64 `json:"lat"`
+	Lng      float64 `json:"lng"`
+	Time     int64   `json:"time"`
+	Accuracy float64 `json:"accuracy"`
+	Speed    float64 `json:"speed"`
+	Bearing  float64 `json:"bearing"`
+}
+
 // QLogResult holds all metadata and derived assets extracted from a single segment qlog.
 type QLogResult struct {
 	ReadableMessages int
@@ -52,6 +62,7 @@ type QLogResult struct {
 	StartLng         *float64
 	EndLat           *float64
 	EndLng           *float64
+	LastLocation     *DeviceLocation
 	DistanceMeters   float64
 	CarFingerprint   string
 	GitBranch        string
@@ -183,6 +194,23 @@ func ParseQLog(data []byte, segmentNum int) (*QLogResult, error) {
 				endLatCopy, endLngCopy := lat, lng
 				res.EndLat = &endLatCopy
 				res.EndLng = &endLngCopy
+
+				acc := float64(gps.HorizontalAccuracy())
+				if !isFinite(acc) {
+					acc = 0
+				}
+				bearing := float64(gps.BearingDeg())
+				if !isFinite(bearing) {
+					bearing = 0
+				}
+				res.LastLocation = &DeviceLocation{
+					Lat:      lat,
+					Lng:      lng,
+					Time:     gpsTS,
+					Accuracy: acc,
+					Speed:    float64(speed),
+					Bearing:  bearing,
+				}
 			}
 
 			if gpsTS > 0 {
