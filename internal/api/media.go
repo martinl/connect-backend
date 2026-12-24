@@ -42,6 +42,8 @@ func (s *Server) handleDownloadRawSegment(w http.ResponseWriter, r *http.Request
 	s.streamFromS3(w, r, key, file, strings.HasSuffix(file, ".ts"))
 }
 
+const maxStitchInputBytes int64 = 512 * 1024 * 1024 // 512 MiB cap per stitch job to protect /tmp sizeLimit
+
 func (s *Server) handleDownloadStitchedVideo(w http.ResponseWriter, r *http.Request) {
 	dongleID := chi.URLParam(r, "dongle_id")
 	routeID := chi.URLParam(r, "route_id")
@@ -85,6 +87,7 @@ func (s *Server) handleDownloadStitchedVideo(w http.ResponseWriter, r *http.Requ
 	inPath := inTmp.Name()
 	defer func() { _ = os.Remove(inPath) }()
 
+	remaining := maxStitchInputBytes
 	for _, k := range segKeys {
 		obj, err := s.objects.Get(r.Context(), k, "")
 		if err != nil {
@@ -92,13 +95,19 @@ func (s *Server) handleDownloadStitchedVideo(w http.ResponseWriter, r *http.Requ
 			writeStoreError(w, err)
 			return
 		}
-		_, copyErr := io.Copy(inTmp, obj.Body)
+		copied, copyErr := io.Copy(inTmp, io.LimitReader(obj.Body, remaining+1))
 		_ = obj.Body.Close()
 		if copyErr != nil {
 			_ = inTmp.Close()
 			writeError(w, http.StatusBadGateway, "failed to read segment")
 			return
 		}
+		if copied > remaining {
+			_ = inTmp.Close()
+			writeError(w, http.StatusRequestEntityTooLarge, "route video exceeds maximum stitch size")
+			return
+		}
+		remaining -= copied
 	}
 	_ = inTmp.Close()
 

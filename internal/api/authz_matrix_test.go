@@ -42,6 +42,7 @@ type testEnv struct {
 	pubRouteID  string
 	privRouteID string
 	ownerToken  string
+	viewerToken string
 	guestToken  string
 	adminToken  string
 	deviceToken string
@@ -70,9 +71,11 @@ func setupTestEnv(t *testing.T) *testEnv {
 	srv := NewServer(cfg, store, objects, tokens, NewAthenaHub(store, slog.New(slog.NewTextHandler(io.Discard, nil))), slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	ownerEmail := "owner@example.com"
+	viewerEmail := "viewer@example.com"
 	guestEmail := "guest@example.com"
 	adminEmail := "admin@example.com"
 	owner := store.SeedUser(db.User{Name: "owner", Email: &ownerEmail})
+	viewer := store.SeedUser(db.User{Name: "viewer", Email: &viewerEmail})
 	guest := store.SeedUser(db.User{Name: "guest", Email: &guestEmail})
 	admin := store.SeedUser(db.User{Name: "admin", Email: &adminEmail, IsSuperuser: true})
 
@@ -84,6 +87,9 @@ func setupTestEnv(t *testing.T) *testEnv {
 		t.Fatal(err)
 	}
 	if _, err := store.PairDevice(ctx, dongle, owner.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AddDeviceShare(ctx, dongle, viewer.ID, "viewer"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.RegisterDevice(ctx, otherDongle, "i2", "s2", otherPubPEM); err != nil {
@@ -126,6 +132,7 @@ func setupTestEnv(t *testing.T) *testEnv {
 	}
 
 	ownerTok, _ := tokens.IssueUserSession(owner.ID.String(), time.Hour)
+	viewerTok, _ := tokens.IssueUserSession(viewer.ID.String(), time.Hour)
 	guestTok, _ := tokens.IssueUserSession(guest.ID.String(), time.Hour)
 	adminTok, _ := tokens.IssueUserSession(admin.ID.String(), time.Hour)
 	mediaTok, _ := tokens.IssueScopedToken(owner.ID.String(), "media:"+dongle, time.Hour)
@@ -142,6 +149,7 @@ func setupTestEnv(t *testing.T) *testEnv {
 		pubRouteID:  pubRouteID,
 		privRouteID: privRouteID,
 		ownerToken:  ownerTok,
+		viewerToken: viewerTok,
 		guestToken:  guestTok,
 		adminToken:  adminTok,
 		deviceToken: signDev(devKey, dongle),
@@ -267,6 +275,7 @@ func TestAuthZMatrix(t *testing.T) {
 		body     string
 		anon     int
 		guest    int
+		viewer   int
 		otherDev int
 		owner    int
 		admin    int
@@ -276,106 +285,129 @@ func TestAuthZMatrix(t *testing.T) {
 	cases := []caseSpec{
 		{
 			name: "user session /v1/me", method: "GET", path: "/v1/me",
-			anon: 401, guest: 200, otherDev: 401, owner: 200, admin: 200, mediaTok: 401,
+			anon: 401, guest: 200, viewer: 200, otherDev: 401, owner: 200, admin: 200, mediaTok: 401,
 		},
 		{
 			name: "user session /v1/me/turn", method: "GET", path: "/v1/me/turn",
-			anon: 401, guest: 200, otherDev: 401, owner: 200, admin: 200, mediaTok: 401,
+			anon: 401, guest: 200, viewer: 200, otherDev: 401, owner: 200, admin: 200, mediaTok: 401,
 		},
 		{
 			name: "admin stats /v1/admin/stats", method: "GET", path: "/v1/admin/stats",
-			anon: 401, guest: 403, otherDev: 401, owner: 403, admin: 200, mediaTok: 401,
+			anon: 401, guest: 403, viewer: 403, otherDev: 401, owner: 403, admin: 200, mediaTok: 401,
 		},
 		{
 			name: "admin users /v1/admin/users", method: "GET", path: "/v1/admin/users",
-			anon: 401, guest: 403, otherDev: 401, owner: 403, admin: 200, mediaTok: 401,
+			anon: 401, guest: 403, viewer: 403, otherDev: 401, owner: 403, admin: 200, mediaTok: 401,
 		},
 		{
 			name: "device info", method: "GET", path: "/v1/devices/" + env.dongle,
-			anon: 401, guest: 403, otherDev: 403, owner: 200, admin: 200, mediaTok: 401,
+			anon: 401, guest: 403, viewer: 200, otherDev: 403, owner: 200, admin: 200, mediaTok: 401,
 		},
 		{
-			name: "device patch v1.1", method: "PATCH", path: "/v1.1/devices/" + env.dongle,
+			name: "device patch v1.1 (owner only)", method: "PATCH", path: "/v1.1/devices/" + env.dongle,
 			body: `{"alias":"Updated"}`,
-			anon: 401, guest: 403, otherDev: 403, owner: 200, admin: 200, mediaTok: 401,
+			anon: 401, guest: 403, viewer: 403, otherDev: 403, owner: 200, admin: 200, mediaTok: 401,
 		},
 		{
-			name: "device athena offline queue", method: "GET", path: "/v1/devices/" + env.dongle + "/athena_offline_queue",
-			anon: 401, guest: 403, otherDev: 403, owner: 200, admin: 200, mediaTok: 401,
+			name: "device unpair (owner only)", method: "POST", path: "/v1/devices/" + env.dongle + "/unpair",
+			anon: 401, guest: 403, viewer: 403, otherDev: 403, owner: 200, admin: 200, mediaTok: 401,
+		},
+		{
+			name: "device add_user (owner only)", method: "POST", path: "/v1/devices/" + env.dongle + "/add_user",
+			body: `{"email":"guest@example.com","permission":"owner"}`,
+			anon: 401, guest: 403, viewer: 403, otherDev: 403, owner: 200, admin: 200, mediaTok: 401,
+		},
+		{
+			name: "device del_user (owner only)", method: "POST", path: "/v1/devices/" + env.dongle + "/del_user",
+			body: `{"email":"viewer@example.com"}`,
+			anon: 401, guest: 403, viewer: 403, otherDev: 403, owner: 200, admin: 200, mediaTok: 401,
+		},
+		{
+			name: "device athena offline queue (owner only)", method: "GET", path: "/v1/devices/" + env.dongle + "/athena_offline_queue",
+			anon: 401, guest: 403, viewer: 403, otherDev: 403, owner: 200, admin: 200, mediaTok: 401,
+		},
+		{
+			name: "athena command POST (owner only, offline 404)", method: "POST", path: "/" + env.dongle,
+			body: `{"id":1,"jsonrpc":"2.0","method":"getNetworkMetered"}`,
+			anon: 401, guest: 403, viewer: 403, otherDev: 403, owner: 404, admin: 404, mediaTok: 401,
+		},
+		{
+			name: "delete device data (owner only)", method: "DELETE", path: "/connectdata/delete/" + env.dongle,
+			anon: 401, guest: 403, viewer: 403, otherDev: 403, owner: 200, admin: 200, mediaTok: 401,
 		},
 		{
 			name: "device nav next", method: "GET", path: "/v1/navigation/" + env.dongle + "/next",
-			anon: 401, guest: 403, otherDev: 403, owner: 200, admin: 200, mediaTok: 401,
+			anon: 401, guest: 403, viewer: 200, otherDev: 403, owner: 200, admin: 200, mediaTok: 401,
 		},
 		{
-			name: "device nav delete next", method: "DELETE", path: "/v1/navigation/" + env.dongle + "/next",
-			anon: 401, guest: 403, otherDev: 403, owner: 200, admin: 200, mediaTok: 401,
+			name: "device nav delete next (owner/device only)", method: "DELETE", path: "/v1/navigation/" + env.dongle + "/next",
+			anon: 401, guest: 403, viewer: 403, otherDev: 403, owner: 200, admin: 200, mediaTok: 401,
 		},
 		{
 			name: "device routes segments", method: "GET", path: "/v1/devices/" + env.dongle + "/routes_segments",
-			anon: 401, guest: 403, otherDev: 403, owner: 200, admin: 200, mediaTok: 401,
+			anon: 401, guest: 403, viewer: 200, otherDev: 403, owner: 200, admin: 200, mediaTok: 401,
 		},
 		{
 			name: "device preserved routes", method: "GET", path: "/v1/devices/" + env.dongle + "/routes/preserved",
-			anon: 401, guest: 403, otherDev: 403, owner: 200, admin: 200, mediaTok: 401,
+			anon: 401, guest: 403, viewer: 200, otherDev: 403, owner: 200, admin: 200, mediaTok: 401,
 		},
 		{
 			name: "private route info", method: "GET", path: "/v1/route/" + privFull,
-			anon: 401, guest: 403, otherDev: 403, owner: 200, admin: 200, mediaTok: 401,
+			anon: 401, guest: 403, viewer: 200, otherDev: 403, owner: 200, admin: 200, mediaTok: 401,
 		},
 		{
 			name: "private route segments", method: "GET", path: "/v1/route/" + privFull + "/segments",
-			anon: 401, guest: 403, otherDev: 403, owner: 200, admin: 200, mediaTok: 401,
+			anon: 401, guest: 403, viewer: 200, otherDev: 403, owner: 200, admin: 200, mediaTok: 401,
 		},
 		{
 			name: "private route qlog inspector", method: "GET", path: "/v1/route/" + privFull + "/qlog?segment=0",
-			anon: 401, guest: 403, otherDev: 403, owner: 200, admin: 200, mediaTok: 401,
+			anon: 401, guest: 403, viewer: 200, otherDev: 403, owner: 200, admin: 200, mediaTok: 401,
 		},
 		{
 			name: "public route qlog inspector (NEVER anon/scoped)", method: "GET", path: "/v1/route/" + pubFull + "/qlog?segment=0",
-			anon: 401, guest: 200, otherDev: 200, owner: 200, admin: 200, mediaTok: 401,
+			anon: 401, guest: 200, viewer: 200, otherDev: 200, owner: 200, admin: 200, mediaTok: 401,
 		},
 		{
 			name: "private route files", method: "GET", path: "/v1/route/" + privFull + "/files",
-			anon: 401, guest: 403, otherDev: 403, owner: 200, admin: 200, mediaTok: 401,
+			anon: 401, guest: 403, viewer: 200, otherDev: 403, owner: 200, admin: 200, mediaTok: 401,
 		},
 		{
-			name: "private route patch (NEVER guest/otherDev/mediaTok)", method: "PATCH", path: "/v1/route/" + privFull,
+			name: "private route patch (NEVER viewer/guest/otherDev/mediaTok)", method: "PATCH", path: "/v1/route/" + privFull,
 			body: `{"is_public":true}`,
-			anon: 401, guest: 403, otherDev: 403, owner: 200, admin: 200, mediaTok: 401,
+			anon: 401, guest: 403, viewer: 403, otherDev: 403, owner: 200, admin: 200, mediaTok: 401,
 		},
 		{
 			name: "public route patch (NEVER non-owner)", method: "PATCH", path: "/v1/route/" + pubFull,
 			body: `{"is_public":false}`,
-			anon: 401, guest: 403, otherDev: 403, owner: 200, admin: 200, mediaTok: 401,
+			anon: 401, guest: 403, viewer: 403, otherDev: 403, owner: 200, admin: 200, mediaTok: 401,
 		},
 		{
-			name: "public route preserve POST (NEVER public/scoped)", method: "POST", path: "/v1/route/" + pubFull + "/preserve",
-			anon: 401, guest: 403, otherDev: 403, owner: 200, admin: 200, mediaTok: 401,
+			name: "public route preserve POST (NEVER public/viewer/scoped)", method: "POST", path: "/v1/route/" + pubFull + "/preserve",
+			anon: 401, guest: 403, viewer: 403, otherDev: 403, owner: 200, admin: 200, mediaTok: 401,
 		},
 		{
-			name: "public route preserve DELETE (NEVER public/scoped)", method: "DELETE", path: "/v1/route/" + pubFull + "/preserve",
-			anon: 401, guest: 403, otherDev: 403, owner: 200, admin: 200, mediaTok: 401,
+			name: "public route preserve DELETE (NEVER public/viewer/scoped)", method: "DELETE", path: "/v1/route/" + pubFull + "/preserve",
+			anon: 401, guest: 403, viewer: 403, otherDev: 403, owner: 200, admin: 200, mediaTok: 401,
 		},
 		{
 			name: "private derived coords.json", method: "GET", path: "/connectdata/" + env.dongle + "/" + env.privRouteID + "/0/coords.json",
-			anon: 401, guest: 403, otherDev: 403, owner: 200, admin: 200, mediaTok: 200,
+			anon: 401, guest: 403, viewer: 200, otherDev: 403, owner: 200, admin: 200, mediaTok: 200,
 		},
 		{
 			name: "public derived coords.json", method: "GET", path: "/connectdata/" + env.dongle + "/" + env.pubRouteID + "/0/coords.json",
-			anon: 200, guest: 200, otherDev: 200, owner: 200, admin: 200, mediaTok: 200,
+			anon: 200, guest: 200, viewer: 200, otherDev: 200, owner: 200, admin: 200, mediaTok: 200,
 		},
 		{
 			name: "private qcamera.ts", method: "GET", path: "/connectdata/" + env.dongle + "/" + env.privRouteID + "/0/qcamera.ts",
-			anon: 401, guest: 403, otherDev: 403, owner: 200, admin: 200, mediaTok: 200,
+			anon: 401, guest: 403, viewer: 200, otherDev: 403, owner: 200, admin: 200, mediaTok: 200,
 		},
 		{
 			name: "private qcamera.m3u8", method: "GET", path: "/v1/route/" + privFull + "/qcamera.m3u8",
-			anon: 401, guest: 403, otherDev: 403, owner: 200, admin: 200, mediaTok: 200,
+			anon: 401, guest: 403, viewer: 200, otherDev: 403, owner: 200, admin: 200, mediaTok: 200,
 		},
 		{
 			name: "delete route (non-owner rejected)", method: "DELETE", path: "/connectdata/delete/" + env.dongle + "/" + env.pubRouteID,
-			anon: 401, guest: 403, otherDev: 403, owner: 200, admin: 200, mediaTok: 401,
+			anon: 401, guest: 403, viewer: 403, otherDev: 403, owner: 200, admin: 200, mediaTok: 401,
 		},
 	}
 
@@ -388,6 +420,7 @@ func TestAuthZMatrix(t *testing.T) {
 			}{
 				{"anon", func(*testEnv) string { return "" }, tc.anon},
 				{"guest", func(e *testEnv) string { return e.guestToken }, tc.guest},
+				{"viewer", func(e *testEnv) string { return e.viewerToken }, tc.viewer},
 				{"other_device", func(e *testEnv) string { return e.otherDevTok }, tc.otherDev},
 				{"media_token", func(e *testEnv) string { return e.mediaToken }, tc.mediaTok},
 				{"admin", func(e *testEnv) string { return e.adminToken }, tc.admin},
@@ -407,6 +440,12 @@ func TestAuthZMatrix(t *testing.T) {
 				}
 				if rec.Header().Get("X-Frame-Options") != "DENY" {
 					t.Fatalf("missing X-Frame-Options DENY header on %s", tc.path)
+				}
+				if rec.Header().Get("Content-Security-Policy") != "default-src 'none'; frame-ancestors 'none'" {
+					t.Fatalf("missing CSP header on %s", tc.path)
+				}
+				if rec.Header().Get("Strict-Transport-Security") != "max-age=31536000; includeSubDomains" {
+					t.Fatalf("missing HSTS header on %s", tc.path)
 				}
 			}
 		})

@@ -45,6 +45,7 @@ type Config struct {
 	CookieDomain        string
 	RegistrationEnabled bool
 	OAuthAllowLocalhost bool
+	TrustedProxyHeader  string
 
 	MapboxToken string
 	StunURL     string
@@ -77,6 +78,7 @@ func Load() (*Config, error) {
 		CookieDomain:        strings.TrimSpace(os.Getenv("COOKIE_DOMAIN")),
 		RegistrationEnabled: getEnvBool("REGISTRATION_ENABLED", true),
 		OAuthAllowLocalhost: getEnvBool("OAUTH_ALLOW_LOCALHOST", false),
+		TrustedProxyHeader:  strings.TrimSpace(os.Getenv("TRUSTED_PROXY_HEADER")),
 		MapboxToken:         strings.TrimSpace(os.Getenv("MAPBOX_TOKEN")),
 		StunURL:             getEnv("STUN_URL", "stun:stun.l.google.com:19302"),
 		TurnURL:             strings.TrimSpace(os.Getenv("TURN_URL")),

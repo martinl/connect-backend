@@ -77,7 +77,7 @@ Device IDs follow openpilot's canonical derivation: `SHA-256(imei + imei2 + seri
 ### GitHub OAuth Flow
 - `GET /v2/auth/h/redirect` validates `state = "service,<host>"` or `"service,<host>,<nonce>"` (URL-safe nonce ≤128 bytes) against `FRONTEND_URL` (and `localhost`/`127.0.0.1` only when `OAUTH_ALLOW_LOCALHOST=true`) before redirecting to `/auth/?provider=h&code=...[&nonce=...]`.
 - `GET`/`POST /v2/auth` exchanges the code with GitHub, upserts the user, and issues the HS512 session cookie and JSON `access_token`.
-- `middleware.StripSlashes` runs before `Policy.Authenticate` so trailing slashes normalize before `ScopeAllowsPath` checks. Missing, invalid, or literal `Authorization: JWT null` headers are treated as unauthenticated (`Principal = nil`).
+- `middleware.StripSlashes` runs before `Policy.Authenticate` so trailing slashes normalize before `ScopeAllowsPath` checks. Missing, invalid, literal `Authorization: JWT null`, or revoked (`iat < users.token_valid_after`, bumped on `POST /auth/logout`) tokens are treated as unauthenticated (`Principal = nil`).
 
 ### Centralized Policy Middleware (`internal/auth/middleware.go`)
 `Policy.Authenticate` runs globally and attaches a verified `*Principal` (or `nil`). Every route group attaches one explicit policy:
@@ -87,12 +87,14 @@ Device IDs follow openpilot's canonical derivation: `SHA-256(imei + imei2 + seri
 | *(Public)* | Anyone (`/healthz`, `/readyz`, `/v2/pilotauth`, `/v2/auth*`, `/auth/logout`) | — |
 | `RequireUser` | Unscoped user session JWT | Anonymous, devices, scoped tokens |
 | `RequireAdmin` | User session with `is_superuser = true` | All non-superusers, devices, scoped tokens |
-| `RequireDeviceAccess` | Device owner, shared user (`device_shares`), superuser, or matching device JWT | Other users, other devices, scoped tokens |
-| `RequireRouteRead` | Owner/shared user, superuser, matching device JWT, anonymous if `is_public = true` and `allowAnonPublic = true` (`GET /v1/route/{fullname}`, `/files`, `/share_signature`, `/qcamera.m3u8`, `/connectdata/*`), and (when enabled) `media:<dongle>` token | Unauthorized users/devices, `upload:*` tokens |
-| `RequireRouteWrite` | Owner/shared user, superuser, or matching device JWT (`PATCH`, `POST`/`DELETE /preserve`, `DELETE /connectdata/delete/*`) | Anonymous (even if route is public), **all scoped tokens** |
+| `RequireDeviceAccess` | Device owner, shared viewer (`device_shares`), superuser, or matching device JWT (read-only endpoints) | Other users, other devices, scoped tokens |
+| `RequireDeviceOwner(allowDevice=true)` | Device owner (`owner_id` or `device_shares.role = 'owner'`), superuser, or matching device JWT | Shared viewers, other users, other devices, scoped tokens |
+| `RequireDeviceOwner(allowDevice=false)` | Device owner (`owner_id` or `device_shares.role = 'owner'`) or superuser only | Shared viewers, devices, other users, scoped tokens |
+| `RequireRouteRead` | Owner/shared viewer, superuser, matching device JWT, anonymous if `is_public = true` and `allowAnonPublic = true` (`GET /v1/route/{fullname}`, `/files`, `/share_signature`, `/qcamera.m3u8`, `/connectdata/*`), and (when enabled) `media:<dongle>` token | Unauthorized users/devices, `upload:*` tokens |
+| `RequireRouteWrite` | Device owner (`owner_id` or `device_shares.role = 'owner'`) or superuser only (`PATCH`, `POST`/`DELETE /preserve`, `DELETE /connectdata/delete/*`) | Anonymous (even if route is public), shared viewers, devices, **all scoped tokens** |
 | `RequireUploadDevice` | Matching device JWT or `upload:<dongle>` scoped token | Anonymous, users, other devices, `media:*` tokens |
 
-`internal/api/authz_matrix_test.go` verifies every endpoint against all principal classes (anonymous, guest user, other device, owner, superuser, scoped media/upload tokens) plus `TestFrontendContractCompat`. `internal/api/openapi_contract_test.go` validates all implemented Comma endpoints against `comma-openapi.json`.
+`internal/api/authz_matrix_test.go` verifies 30 endpoints against all 7 principal classes (anonymous, guest user, shared `viewer`, other device, owner, superuser, scoped media/upload tokens) plus `TestFrontendContractCompat`. `internal/api/security_test.go` verifies server-side logout revocation, `/maps/*` hardening, `TRUSTED_PROXY_HEADER`, and `Cache-Control: no-store`. `internal/api/openapi_contract_test.go` validates all implemented Comma endpoints against `comma-openapi.json`.
 
 ---
 
@@ -122,7 +124,7 @@ Device upload endpoints (`/connectincoming/...`) only invoke `RawSegmentKey`, `B
 - **Uploads (`internal/api/uploads.go`)**: Enforces `MaxUploadBytes` (default `500 MiB`) via `http.MaxBytesReader` wrapped in a `countingReader` and streams directly into `S3Store.Put`. Updates `devices.storage_bytes`, upserts the segment/log row, and enqueues a durable `ingest_jobs` row.
 - **Downloads (`internal/api/media.go`, `uploads.go`)**: Streams directly from S3 with native HTTP `Range` passthrough (`206 Partial Content`, `Content-Range`, `Accept-Ranges: bytes`, `ETag`).
 - **HLS playlists (`GET /v1/route/{fullname}/qcamera.m3u8`)**: Generated dynamically from DB segment rows and probed `qcam_duration_sec` values, inserting `#EXT-X-DISCONTINUITY` on segment gaps and signing segment URLs with a scoped `media:<dongle>` token.
-- **Stitched video (`GET /connectdata/download/{dongle}/{route}/{file_type}`)**: Streams raw HEVC segments to a temporary file under `/tmp`, runs `ffmpeg.RemuxHEVCToMP4` (`h264_nvenc` if available or `libx264`, `-movflags +faststart`) behind a 2-slot semaphore (`30s` acquire timeout, `120s` encode timeout), streams the MP4 back, and removes temp files via `defer`.
+- **Stitched video (`GET /connectdata/download/{dongle}/{route}/{file_type}`)**: Streams raw HEVC segments to a temporary file under `/tmp` (capped at `512 MiB` via `io.LimitReader`, returning `413` if exceeded), runs `ffmpeg.RemuxHEVCToMP4` (`h264_nvenc` if available or `libx264`, `-movflags +faststart`) behind a 2-slot semaphore (`30s` acquire timeout, `120s` encode timeout), streams the MP4 back, and removes temp files via `defer`.
 
 ---
 
@@ -355,12 +357,13 @@ Regardless of replica count (and especially during rolling restarts), add a `loc
 ## 8. Security Controls & Kubernetes Deployment Topology
 
 ### Security Hardening
-- **Headers**: `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`.
+- **Headers**: `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`, `Strict-Transport-Security: max-age=31536000; includeSubDomains` (on `https://` `API_ENDPOINT`), and `Cache-Control: no-store` by default on JSON responses.
+- **Session revocation**: `POST /auth/logout` bumps `users.token_valid_after` so previously issued unscoped user JWTs are rejected server-side.
 - **Query-redacted structured logs**: JSON `slog` access logs record `r.URL.Path` only — never query strings (`?sig=`, `?code=`, `?register_token=`).
-- **CORS & OAuth allowlists**: Explicit origin list derived from `FRONTEND_URL` and `API_ENDPOINT`; strict authority parsing on OAuth redirect state.
+- **CORS, OAuth & proxy allowlists**: Explicit origin list derived from `FRONTEND_URL` and `API_ENDPOINT`; strict authority parsing on OAuth redirect state; opt-in `/maps/*` restricts to `GET`/`HEAD`, cleans/validates paths, and allowlists Mapbox prefixes.
 - **Secret validation**: Startup fails outside `APP_ENV=test` if `SERVER_SECRET` is missing, weak/default, or <32 bytes of entropy.
-- **Rate limiting**: IP limiter (`1 req/s`, burst `20`) on auth endpoints; per-user (`200/day`) and global (`100/min`) limiters on opt-in `/maps/*`.
-- **Input & resource bounds**: `MaxUploadBytes` (`500 MiB`), `DefaultMaxDecompressedBytes` (`128 MiB`), `maxCapnpMsgSize` (`64 MiB`), WebSocket read limit (`4 MiB`), `qcam_probe` cap (`200 MiB`), `ffmpeg` concurrency semaphore (`2`).
+- **Rate limiting**: IP limiter (`1 req/s`, burst `20`) on auth endpoints (supports optional `TRUSTED_PROXY_HEADER`, e.g. `CF-Connecting-IP`, validated via `net.ParseIP`); per-user (`200/day`) and global (`100/min`) limiters on opt-in `/maps/*`.
+- **Input & resource bounds**: `MaxUploadBytes` (`500 MiB`), stitch input cap (`512 MiB`), `DefaultMaxDecompressedBytes` (`128 MiB`), `maxCapnpMsgSize` (`64 MiB`), WebSocket read limit (`4 MiB`), `qcam_probe` cap (`200 MiB`), `ffmpeg` concurrency semaphore (`2`).
 - **Container hardening**: Multi-stage Alpine static binary (`CGO_ENABLED=0`), non-root UID/GID `1000`, `readOnlyRootFilesystem: true`, `allowPrivilegeEscalation: false`, `capabilities.drop: ["ALL"]`, `seccompProfile: RuntimeDefault`.
 
 ### Kubernetes Manifests (`deploy/k8s/`)

@@ -143,6 +143,18 @@ func TestPostgresStoreLiveIntegration(t *testing.T) {
 	if _, err := st.EnsureUserDeviceAccess(ctx, guest.ID, dongle); err != nil {
 		t.Fatalf("shared guest access denied: %v", err)
 	}
+	if _, err := st.EnsureUserDeviceOwner(ctx, u.ID, dongle); err != nil {
+		t.Fatalf("owner check denied for owner: %v", err)
+	}
+	if _, err := st.EnsureUserDeviceOwner(ctx, guest.ID, dongle); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("expected ErrForbidden for viewer on EnsureUserDeviceOwner, got %v", err)
+	}
+	if err := st.RevokeUserTokens(ctx, guest.ID, time.Now().UTC()); err != nil {
+		t.Fatalf("RevokeUserTokens: %v", err)
+	}
+	if got, err := st.GetUserByID(ctx, guest.ID); err != nil || got.TokenValidAfter == nil {
+		t.Fatalf("expected TokenValidAfter to be persisted, got %+v err=%v", got, err)
+	}
 	if devs, err := st.ListUserDevices(ctx, guest.ID); err != nil || len(devs) != 1 {
 		t.Fatalf("ListUserDevices guest: len=%d err=%v", len(devs), err)
 	}

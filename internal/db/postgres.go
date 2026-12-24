@@ -34,9 +34,9 @@ func (s *PostgresStore) UpsertOAuthUser(ctx context.Context, githubID *int64, na
 			github_id = COALESCE(EXCLUDED.github_id, users.github_id),
 			email = COALESCE(EXCLUDED.email, users.email),
 			updated_at = now()
-		RETURNING id, github_id, name, email, is_superuser, created_at, updated_at
+		RETURNING id, github_id, name, email, is_superuser, token_valid_after, created_at, updated_at
 	`, githubID, name, email).Scan(
-		&u.ID, &u.GitHubID, &u.Name, &u.Email, &u.IsSuperuser, &u.CreatedAt, &u.UpdatedAt,
+		&u.ID, &u.GitHubID, &u.Name, &u.Email, &u.IsSuperuser, &u.TokenValidAfter, &u.CreatedAt, &u.UpdatedAt,
 	)
 	if err != nil {
 		return nil, err
@@ -47,9 +47,9 @@ func (s *PostgresStore) UpsertOAuthUser(ctx context.Context, githubID *int64, na
 func (s *PostgresStore) GetUserByID(ctx context.Context, id uuid.UUID) (*User, error) {
 	var u User
 	err := s.pool.QueryRow(ctx, `
-		SELECT id, github_id, name, email, is_superuser, created_at, updated_at
+		SELECT id, github_id, name, email, is_superuser, token_valid_after, created_at, updated_at
 		FROM users WHERE id = $1
-	`, id).Scan(&u.ID, &u.GitHubID, &u.Name, &u.Email, &u.IsSuperuser, &u.CreatedAt, &u.UpdatedAt)
+	`, id).Scan(&u.ID, &u.GitHubID, &u.Name, &u.Email, &u.IsSuperuser, &u.TokenValidAfter, &u.CreatedAt, &u.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -62,9 +62,9 @@ func (s *PostgresStore) GetUserByID(ctx context.Context, id uuid.UUID) (*User, e
 func (s *PostgresStore) GetUserByEmail(ctx context.Context, email string) (*User, error) {
 	var u User
 	err := s.pool.QueryRow(ctx, `
-		SELECT id, github_id, name, email, is_superuser, created_at, updated_at
+		SELECT id, github_id, name, email, is_superuser, token_valid_after, created_at, updated_at
 		FROM users WHERE lower(email) = lower($1)
-	`, email).Scan(&u.ID, &u.GitHubID, &u.Name, &u.Email, &u.IsSuperuser, &u.CreatedAt, &u.UpdatedAt)
+	`, email).Scan(&u.ID, &u.GitHubID, &u.Name, &u.Email, &u.IsSuperuser, &u.TokenValidAfter, &u.CreatedAt, &u.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -76,7 +76,7 @@ func (s *PostgresStore) GetUserByEmail(ctx context.Context, email string) (*User
 
 func (s *PostgresStore) ListUsers(ctx context.Context) ([]User, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, github_id, name, email, is_superuser, created_at, updated_at
+		SELECT id, github_id, name, email, is_superuser, token_valid_after, created_at, updated_at
 		FROM users ORDER BY created_at DESC
 	`)
 	if err != nil {
@@ -86,12 +86,26 @@ func (s *PostgresStore) ListUsers(ctx context.Context) ([]User, error) {
 	var out []User
 	for rows.Next() {
 		var u User
-		if err := rows.Scan(&u.ID, &u.GitHubID, &u.Name, &u.Email, &u.IsSuperuser, &u.CreatedAt, &u.UpdatedAt); err != nil {
+		if err := rows.Scan(&u.ID, &u.GitHubID, &u.Name, &u.Email, &u.IsSuperuser, &u.TokenValidAfter, &u.CreatedAt, &u.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, u)
 	}
 	return out, rows.Err()
+}
+
+func (s *PostgresStore) RevokeUserTokens(ctx context.Context, userID uuid.UUID, validAfter time.Time) error {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE users SET token_valid_after = $2, updated_at = now()
+		WHERE id = $1
+	`, userID, validAfter.UTC())
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (s *PostgresStore) RegisterDevice(ctx context.Context, dongleID, imei, serial, publicKey string) (*Device, error) {
@@ -131,6 +145,23 @@ func (s *PostgresStore) EnsureUserDeviceAccess(ctx context.Context, userID uuid.
 		  ON s.device_dongle_id = d.dongle_id AND s.user_id = $1
 		WHERE d.dongle_id = $2
 		  AND (d.owner_id = $1 OR s.user_id IS NOT NULL)
+	`, userID, dongleID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrForbidden
+	}
+	return d, err
+}
+
+func (s *PostgresStore) EnsureUserDeviceOwner(ctx context.Context, userID uuid.UUID, dongleID string) (*Device, error) {
+	d, err := scanDevice(s.pool.QueryRow(ctx, `
+		SELECT d.dongle_id, d.owner_id, d.public_key, d.imei, d.serial, d.device_type, d.alias,
+		       d.uploads_allowed, d.firehose, d.storage_bytes, d.is_online, d.last_ping_at,
+		       d.last_location, d.saved_locations, d.openpilot_ver, d.created_at
+		FROM devices d
+		LEFT JOIN device_shares s
+		  ON s.device_dongle_id = d.dongle_id AND s.user_id = $1
+		WHERE d.dongle_id = $2
+		  AND (d.owner_id = $1 OR (s.user_id IS NOT NULL AND s.role = 'owner'))
 	`, userID, dongleID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrForbidden

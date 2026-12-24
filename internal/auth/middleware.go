@@ -2,9 +2,11 @@ package auth
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -65,7 +67,12 @@ func (p *Policy) Authenticate(next http.Handler) http.Handler {
 				next.ServeHTTP(w, r)
 				return
 			}
-			principal = p.resolveIdentity(r.Context(), claims.Identity, claims.Scope)
+			var iat *time.Time
+			if claims.IssuedAt != nil {
+				t := claims.IssuedAt.Time
+				iat = &t
+			}
+			principal = p.resolveIdentity(r.Context(), claims.Identity, claims.Scope, iat)
 		case "RS256", "RS384", "RS512", "ES256", "ES384":
 			dev, err := p.store.GetDevice(r.Context(), identity)
 			if err != nil {
@@ -90,9 +97,14 @@ func (p *Policy) Authenticate(next http.Handler) http.Handler {
 	})
 }
 
-func (p *Policy) resolveIdentity(ctx context.Context, identity, scope string) *Principal {
+func (p *Policy) resolveIdentity(ctx context.Context, identity, scope string, issuedAt *time.Time) *Principal {
 	if uid, err := uuid.Parse(identity); err == nil {
 		if user, err := p.store.GetUserByID(ctx, uid); err == nil {
+			if scope == "" && user.TokenValidAfter != nil {
+				if issuedAt == nil || issuedAt.Before(*user.TokenValidAfter) {
+					return nil
+				}
+			}
 			return &Principal{User: user, Scope: scope}
 		}
 	}
@@ -215,8 +227,29 @@ func (p *Policy) RequireRouteRead(dongleParam, routeParam, fullnameParam string,
 	}
 }
 
+// RequireDeviceOwner allows superusers, device owners (owner_id or device_shares.role='owner'),
+// and optionally the matching device JWT when allowDevice is true.
+// Shared viewer users and scoped tokens are always rejected.
+func (p *Policy) RequireDeviceOwner(dongleParam string, allowDevice bool) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			dongleID := chi.URLParam(r, dongleParam)
+			pr := FromContext(r.Context())
+			if pr == nil || pr.Scope != "" {
+				writeAuthError(w, http.StatusUnauthorized, "authentication required")
+				return
+			}
+			if !p.hasDeviceOwnerAccess(r.Context(), pr, dongleID, allowDevice) {
+				writeAuthError(w, http.StatusForbidden, "device owner access required")
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
 // RequireRouteWrite authorizes mutating operations (PATCH/DELETE) on a route.
-// Public routes are NEVER writable by non-owners; scoped tokens are always rejected.
+// Public routes are NEVER writable by non-owners; shared viewers, devices, and scoped tokens are always rejected.
 func (p *Policy) RequireRouteWrite(dongleParam, routeParam, fullnameParam string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -230,7 +263,7 @@ func (p *Policy) RequireRouteWrite(dongleParam, routeParam, fullnameParam string
 				writeAuthError(w, http.StatusUnauthorized, "authentication required")
 				return
 			}
-			if !p.hasDeviceAccess(r.Context(), pr, dongleID) {
+			if !p.hasDeviceOwnerAccess(r.Context(), pr, dongleID, false) {
 				writeAuthError(w, http.StatusForbidden, "not authorized to modify this route")
 				return
 			}
@@ -285,6 +318,20 @@ func (p *Policy) hasDeviceAccess(ctx context.Context, pr *Principal, dongleID st
 	return false
 }
 
+func (p *Policy) hasDeviceOwnerAccess(ctx context.Context, pr *Principal, dongleID string, allowDevice bool) bool {
+	if pr.Device != nil {
+		return allowDevice && pr.Device.DongleID == dongleID
+	}
+	if pr.User != nil {
+		if pr.User.IsSuperuser {
+			return true
+		}
+		_, err := p.store.EnsureUserDeviceOwner(ctx, pr.User.ID, dongleID)
+		return err == nil && !errors.Is(err, db.ErrForbidden)
+	}
+	return false
+}
+
 func extractRouteIdentity(r *http.Request, dongleParam, routeParam, fullnameParam string) (dongleID, fullname string) {
 	if fullnameParam != "" {
 		raw := chi.URLParam(r, fullnameParam)
@@ -308,5 +355,5 @@ func writeAuthError(w http.ResponseWriter, status int, msg string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
-	_, _ = w.Write([]byte(`{"error":"` + msg + `"}`))
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
 }

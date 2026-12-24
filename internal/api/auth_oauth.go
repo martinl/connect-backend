@@ -26,17 +26,19 @@ type ipLimiterEntry struct {
 }
 
 type ipRateLimiter struct {
-	mu      sync.Mutex
-	entries map[string]*ipLimiterEntry
-	r       rate.Limit
-	burst   int
+	mu            sync.Mutex
+	entries       map[string]*ipLimiterEntry
+	r             rate.Limit
+	burst         int
+	trustedHeader string
 }
 
-func newIPRateLimiter(r rate.Limit, burst int) *ipRateLimiter {
+func newIPRateLimiter(r rate.Limit, burst int, trustedHeader string) *ipRateLimiter {
 	return &ipRateLimiter{
-		entries: make(map[string]*ipLimiterEntry),
-		r:       r,
-		burst:   burst,
+		entries:       make(map[string]*ipLimiterEntry),
+		r:             r,
+		burst:         burst,
+		trustedHeader: strings.TrimSpace(trustedHeader),
 	}
 }
 
@@ -63,13 +65,26 @@ func (l *ipRateLimiter) allow(ip string) bool {
 	return e.lim.Allow()
 }
 
+func (l *ipRateLimiter) clientIP(r *http.Request) string {
+	if l.trustedHeader != "" {
+		if raw := r.Header.Get(l.trustedHeader); raw != "" {
+			first, _, _ := strings.Cut(raw, ",")
+			candidate := strings.TrimSpace(first)
+			if ip := net.ParseIP(candidate); ip != nil {
+				return ip.String()
+			}
+		}
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
 func (l *ipRateLimiter) middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		host, _, err := net.SplitHostPort(r.RemoteAddr)
-		if err != nil {
-			host = r.RemoteAddr
-		}
-		if !l.allow(host) {
+		if !l.allow(l.clientIP(r)) {
 			writeError(w, http.StatusTooManyRequests, "rate limit exceeded")
 			return
 		}
@@ -240,7 +255,12 @@ func (s *Server) handleAuthExchange(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"access_token": token})
 }
 
-func (s *Server) handleLogout(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	if pr := auth.FromContext(r.Context()); pr != nil && pr.User != nil && pr.Scope == "" {
+		if err := s.store.RevokeUserTokens(r.Context(), pr.User.ID, time.Now().UTC()); err != nil {
+			s.log.Warn("failed to revoke user tokens on logout", "user_id", pr.User.ID, "err", err)
+		}
+	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     s.cfg.CookieName,
 		Value:    "",

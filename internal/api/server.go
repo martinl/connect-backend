@@ -51,7 +51,7 @@ func NewServer(
 		policy:  auth.NewPolicy(store, tokens, cfg.CookieName),
 		athena:  athena,
 		log:     log,
-		authRL:  newIPRateLimiter(1, 20), // 1 req/s sustained, burst 20 per IP
+		authRL:  newIPRateLimiter(1, 20, cfg.TrustedProxyHeader), // 1 req/s sustained, burst 20 per IP
 	}
 	if cfg.MapboxToken != "" {
 		s.maps = newMapsProxy(cfg.MapboxToken)
@@ -106,50 +106,60 @@ func (s *Server) Router() chi.Router {
 		adm.Get("/cloudlogs", s.handleAdminCloudlogs)
 	})
 
-	// --- Device-scoped endpoints (owner/shared user, superuser, or matching device JWT) ---
+	// --- Device-scoped READ endpoints (owner/shared viewer, superuser, or matching device JWT) ---
 	r.Group(func(dev chi.Router) {
 		dev.Use(s.policy.RequireDeviceAccess("dongle_id"))
 		dev.Get("/v1/devices/{dongle_id}", s.handleGetDevice)
-		dev.Patch("/v1/devices/{dongle_id}", s.handlePatchDevice)
 		dev.Get("/v1.1/devices/{dongle_id}", s.handleGetDevice)
-		dev.Patch("/v1.1/devices/{dongle_id}", s.handlePatchDevice)
 		dev.Get("/v1.1/devices/{dongle_id}/stats", s.handleGetDeviceStats)
-		dev.Get("/v1/devices/{dongle_id}/athena_offline_queue", s.handleGetAthenaOfflineQueue)
 		dev.Get("/v1/devices/{dongle_id}/location", s.handleGetDeviceLocation)
-		dev.Post("/v1/devices/{dongle_id}/unpair", s.handleUnpairDevice)
-		dev.Post("/v1/devices/{dongle_id}/firehose", s.handleSetFirehose)
-		dev.Get("/v1/devices/{dongle_id}/users", s.handleListDeviceUsers)
-		dev.Post("/v1/devices/{dongle_id}/add_user", s.handleAddDeviceUser)
-		dev.Post("/v1/devices/{dongle_id}/del_user", s.handleDelDeviceUser)
 		dev.Get("/v1/devices/{dongle_id}/bootlogs", s.handleListDeviceBootlogs)
 		dev.Get("/v1/devices/{dongle_id}/cloudlogs", s.handleDeviceCloudlogs)
 		dev.Get("/v1/devices/{dongle_id}/routes", s.handleListDeviceRoutes)
 		dev.Get("/v1/devices/{dongle_id}/routes_segments", s.handleListDeviceRoutesSegments)
 		dev.Get("/v1/devices/{dongle_id}/routes/preserved", s.handleListPreservedRoutes)
-
-		// Upload URL minting
-		dev.Get("/v1.4/{dongle_id}/upload_url", s.handleGetUploadURL)
-		dev.Post("/v1/{dongle_id}/upload_urls", s.handlePostUploadURLs)
-
-		// Navigation
-		dev.Post("/v1/navigation/{dongle_id}/set_destination", s.handleSetDestination)
 		dev.Get("/v1/navigation/{dongle_id}/next", s.handleGetNextDestination)
-		dev.Delete("/v1/navigation/{dongle_id}/next", s.handleDeleteNextDestination)
 		dev.Get("/v1/navigation/{dongle_id}/locations", s.handleGetLocations)
-		dev.Put("/v1/navigation/{dongle_id}/locations", s.handlePutLocations)
-		dev.Delete("/v1/navigation/{dongle_id}/locations", s.handleDeleteLocation)
-		dev.Post("/v1/navigation/{dongle_id}/clear_destination", s.handleClearDestination)
-		dev.Post("/v1/navigation/{dongle_id}/set_favorite", s.handleSetFavorite)
-
-		// Athena WebSocket & JSON-RPC command bridge
-		dev.Get("/ws/v2/{dongle_id}", s.athena.HandleDeviceWS)
-		dev.Get("/ws/{dongle_id}", s.athena.HandleDeviceWS)
-		dev.Post("/ws/{dongle_id}", s.athena.HandleCommandPOST)
-		dev.Post("/{dongle_id}", s.athena.HandleCommandPOST)
-
-		// Bootlog download & full device data delete
 		dev.Get("/connectdata/bootlog/{dongle_id}/{file}", s.handleDownloadBootlog)
-		dev.Delete("/connectdata/delete/{dongle_id}", s.handleDeleteDeviceData)
+	})
+
+	// --- Device or owner endpoints (excludes shared viewers and scoped tokens) ---
+	r.Group(func(devOwn chi.Router) {
+		devOwn.Use(s.policy.RequireDeviceOwner("dongle_id", true))
+		devOwn.Get("/v1.4/{dongle_id}/upload_url", s.handleGetUploadURL)
+		devOwn.Get("/ws/v2/{dongle_id}", s.athena.HandleDeviceWS)
+		devOwn.Get("/ws/{dongle_id}", s.athena.HandleDeviceWS)
+		devOwn.Delete("/v1/navigation/{dongle_id}/next", s.handleDeleteNextDestination)
+	})
+
+	// --- Device owner/superuser-only endpoints (excludes shared viewers, devices, and scoped tokens) ---
+	r.Group(func(own chi.Router) {
+		own.Use(s.policy.RequireDeviceOwner("dongle_id", false))
+		own.Patch("/v1/devices/{dongle_id}", s.handlePatchDevice)
+		own.Patch("/v1.1/devices/{dongle_id}", s.handlePatchDevice)
+		own.Get("/v1/devices/{dongle_id}/athena_offline_queue", s.handleGetAthenaOfflineQueue)
+		own.Post("/v1/devices/{dongle_id}/unpair", s.handleUnpairDevice)
+		own.Post("/v1/devices/{dongle_id}/firehose", s.handleSetFirehose)
+		own.Get("/v1/devices/{dongle_id}/users", s.handleListDeviceUsers)
+		own.Post("/v1/devices/{dongle_id}/add_user", s.handleAddDeviceUser)
+		own.Post("/v1/devices/{dongle_id}/del_user", s.handleDelDeviceUser)
+
+		// Batch upload URL minting (used by frontend Athena on-demand uploads)
+		own.Post("/v1/{dongle_id}/upload_urls", s.handlePostUploadURLs)
+
+		// Navigation mutations
+		own.Post("/v1/navigation/{dongle_id}/set_destination", s.handleSetDestination)
+		own.Put("/v1/navigation/{dongle_id}/locations", s.handlePutLocations)
+		own.Delete("/v1/navigation/{dongle_id}/locations", s.handleDeleteLocation)
+		own.Post("/v1/navigation/{dongle_id}/clear_destination", s.handleClearDestination)
+		own.Post("/v1/navigation/{dongle_id}/set_favorite", s.handleSetFavorite)
+
+		// Athena JSON-RPC command bridge
+		own.Post("/ws/{dongle_id}", s.athena.HandleCommandPOST)
+		own.Post("/{dongle_id}", s.athena.HandleCommandPOST)
+
+		// Full device data delete
+		own.Delete("/connectdata/delete/{dongle_id}", s.handleDeleteDeviceData)
 	})
 
 	// --- Route metadata & read endpoints ---
@@ -214,6 +224,12 @@ func (s *Server) securityHeaders(next http.Handler) http.Handler {
 		}
 		if h.Get("Referrer-Policy") == "" {
 			h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
+		}
+		if h.Get("Content-Security-Policy") == "" {
+			h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+		}
+		if strings.HasPrefix(s.cfg.APIEndpoint, "https://") && h.Get("Strict-Transport-Security") == "" {
+			h.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 		}
 		next.ServeHTTP(w, r)
 	})
