@@ -215,14 +215,18 @@ func ScopeAllowsPath(scope, path string) bool {
 	if scope == "" {
 		return true
 	}
-	if dongle, ok := strings.CutPrefix(scope, "media:"); ok && dongle != "" {
-		if strings.HasPrefix(path, "/connectdata/"+dongle+"/") ||
-			strings.HasPrefix(path, "/connectdata/download/"+dongle+"/") {
+	if target, ok := strings.CutPrefix(scope, "media:"); ok && target != "" {
+		dongle, routeID, ok := strings.Cut(target, "|")
+		if !ok || dongle == "" || routeID == "" {
+			return false
+		}
+		if strings.HasPrefix(path, "/connectdata/"+dongle+"/"+routeID+"/") ||
+			strings.HasPrefix(path, "/connectdata/download/"+dongle+"/"+routeID+"/") {
 			return true
 		}
-		if (strings.HasPrefix(path, "/v1/route/"+dongle+"|") ||
-			strings.HasPrefix(path, "/v1/route/"+dongle+"%7C")) &&
-			strings.HasSuffix(path, "/qcamera.m3u8") {
+		if path == "/v1/route/"+dongle+"|"+routeID+"/qcamera.m3u8" ||
+			path == "/v1/route/"+dongle+"%7C"+routeID+"/qcamera.m3u8" ||
+			path == "/v1/route/"+dongle+"%7c"+routeID+"/qcamera.m3u8" {
 			return true
 		}
 		return false

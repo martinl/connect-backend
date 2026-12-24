@@ -35,11 +35,11 @@ Contract compatibility is verified by:
 |---|---|---|---|
 | **Anonymous** | None (or invalid / `JWT null` / revoked token) | Public endpoints (`/healthz`, `/readyz`, `/v2/pilotauth`, `/v2/auth*`, `/auth/logout`); public route reads (`is_public = true` on `GET /v1/route/{fullname}`, `/files`, `/share_signature`, `/qcamera.m3u8`, `/connectdata/*`) | All private/user/device/admin endpoints, `GET /v1/route/{fullname}/qlog` (even on public routes), all writes/deletes |
 | **Authenticated User (Guest)** | Unscoped HS512 session JWT (`users` row, no device relation) | `/v1/me*`, `/v1/ice_servers`, `/v2/pilotpair`, opt-in `GET`/`HEAD /maps/*`, public routes (including `GET /v1/route/{fullname}/qlog` on public routes) | Other users' devices/private routes, all mutating route/device actions, `/v1/admin/*` |
-| **Shared Viewer (`read_access`)** | Unscoped HS512 session JWT + `device_shares.role = 'viewer'` | Everything **Guest** has + read-only access to the shared device and its routes (`GET /v1/devices/{id}`, `/stats`, `/location`, `/bootlogs`, `/cloudlogs`, `/routes*`, `/navigation/{id}/{next,locations}`, `/connectdata/bootlog/*`, all `GET` route/segment/qlog/media/stitched endpoints) | Device/route mutations (`PATCH` device/route, `/preserve`, `/unpair`, `/firehose`, `/users`, `/add_user`, `/del_user`, `/upload_urls`, `/athena_offline_queue`, navigation writes, Athena `POST`, `DELETE` route or device data) |
+| **Shared Viewer (`read_access`)** | Unscoped HS512 session JWT + `device_shares.role = 'viewer'` | Everything **Guest** has + read-only access to the shared device and its routes (`GET /v1/devices/{id}`, `/stats`, `/location`, `/bootlogs`, `/cloudlogs`, `/routes*`, `/navigation/{id}/locations`, `/connectdata/bootlog/*`, all `GET` route/segment/qlog/media/stitched endpoints) | Device/route mutations (`PATCH` device/route, `/preserve`, `/unpair`, `/firehose`, `/users`, `/add_user`, `/del_user`, `/upload_urls`, `/athena_offline_queue`, navigation writes and destructive `GET /navigation/{id}/next`, Athena `POST`, `DELETE` route or device data) |
 | **Device Owner** | Unscoped HS512 session JWT + `devices.owner_id` (or `device_shares.role = 'owner'`) | Full read/write/delete control over owned devices and routes: sharing (`users`/`add_user`/`del_user`), `PATCH` device/route, `/preserve`, `/unpair`, `/firehose`, Athena `POST` + offline queue, `/upload_urls`, navigation mutations, `DELETE` route/device data | Other users' devices, `/v1/admin/*`, direct device uploads (`PUT /connectincoming/*`) |
 | **Superuser (Admin)** | Unscoped HS512 session JWT + `users.is_superuser = true` | Everything **Device Owner** has across **all** devices + `/v1/admin/{users,devices,stats,cloudlogs}` | Direct device uploads (`PUT /connectincoming/*` requires a device identity) |
 | **Registered Device** | Device-signed RS/ES JWT (`devices.public_key`, matching `dongle_id`) | Own device reads (`RequireDeviceAccess`), own `GET /v1.4/{id}/upload_url`, own Athena WebSocket (`/ws/{id}`, `/ws/v2/{id}`), own `DELETE /v1/navigation/{id}/next`, own `PUT /connectincoming/{id}/*` (when `uploads_allowed = true`) | Other devices, user-only endpoints (`/v1/me*`, `/v2/pilotpair`, `/maps/*`), owner-only admin/mutating endpoints (`unpair`, `add_user`, `del_user`, `PATCH` device/route, `/preserve`, `DELETE` route/device, Athena `POST`, `/upload_urls`, `/athena_offline_queue`) |
-| **Scoped Media Token** | HS512 JWT with `scope = "media:<dongle>"` (`?sig=` / header) | Read-only media/HLS for matching dongle only (`/connectdata/<dongle>/*`, `/connectdata/download/<dongle>/*`, `/v1/route/<dongle>\|*/qcamera.m3u8`) | All other dongles, route metadata/segments/qlog, all writes/deletes, all user/device/admin endpoints |
+| **Scoped Media Token** | HS512 JWT with `scope = "media:<dongle>\|<route_id>"` (`?sig=` / header) | Read-only media/HLS for the single matching route only (`/connectdata/<dongle>/<route_id>/*`, `/connectdata/download/<dongle>/<route_id>/*`, `/v1/route/<dongle>\|<route_id>/qcamera.m3u8`) | All other routes (even on the same dongle), other dongles, route metadata/segments/qlog, all writes/deletes, all user/device/admin endpoints |
 | **Scoped Upload Token** | HS512 JWT with `scope = "upload:<dongle>"` (`?sig=` / header) | Streaming uploads for matching dongle only (`PUT /connectincoming/<dongle>/*`, raw/boot/crash prefixes only, requires `uploads_allowed = true`) | Any `derived/` path, any other dongle, all reads/deletes/admin/Athena endpoints |
 
 ---
@@ -54,7 +54,7 @@ Contract compatibility is verified by:
 | `RequireDeviceAccess` | Device owner, shared viewer (`device_shares`), superuser, or matching RS/ES device JWT (read-only device endpoints) |
 | `RequireDeviceOwner (allowDevice=true)` | Device owner (`owner_id` or `device_shares.role = 'owner'`), superuser, or matching RS/ES device JWT (rejects shared viewers and scoped tokens) |
 | `RequireDeviceOwner (allowDevice=false)` | Device owner (`owner_id` or `device_shares.role = 'owner'`) or superuser only (rejects shared viewers, devices, and scoped tokens) |
-| `RequireRouteRead` | Owner/shared viewer, superuser, matching device JWT; anonymous when `is_public = true` and `allowAnonPublic = true`; scoped `media:<dongle>` token when `allowMediaToken = true` |
+| `RequireRouteRead` | Owner/shared viewer, superuser, matching device JWT; anonymous when `is_public = true` and `allowAnonPublic = true`; scoped `media:<dongle>\|<route_id>` token when `allowMediaToken = true` |
 | `RequireRouteWrite` | Device owner (`owner_id` or `device_shares.role = 'owner'`) or superuser only (never public, never shared viewers, never devices, never scoped tokens) |
 | `RequireUploadDevice` | Matching device JWT or scoped `upload:<dongle>` token (requires `uploads_allowed = true`) |
 
@@ -145,7 +145,7 @@ Contract compatibility is verified by:
 | Method | Path | Policy | Body | Response & Notes |
 |---|---|---|---|---|
 | `POST` | `/v1/navigation/{dongle_id}/set_destination` | `RequireDeviceOwner` (owner only) | JSON destination object | Enqueues `setNavDestination` JSON-RPC; returns `200` `{"success":true,"saved_next":true}` |
-| `GET` | `/v1/navigation/{dongle_id}/next` | `RequireDeviceAccess` | — | Pops next queued message (unwrapping `params` if JSON-RPC envelope); returns `200` destination object or JSON string `"null"` |
+| `GET` | `/v1/navigation/{dongle_id}/next` | `RequireDeviceOwner` (owner+device) | — | Pops next queued message (unwrapping `params` if JSON-RPC envelope); returns `200` destination object or JSON string `"null"` |
 | `DELETE` | `/v1/navigation/{dongle_id}/next` | `RequireDeviceOwner` (owner+device) | — | Pops next queued message; returns `200` `{"success":true,"deleted":<NavigationDestination>}` |
 | `GET` | `/v1/navigation/{dongle_id}/locations` | `RequireDeviceAccess` | — | `200` saved locations JSON array |
 | `PUT` | `/v1/navigation/{dongle_id}/locations` | `RequireDeviceOwner` (owner only) | Single location object (assigns integer `id`, `dongle_id`, `modified` and appends) or full JSON array | `200` `{"success":true}` |
@@ -173,7 +173,7 @@ Contract compatibility is verified by:
 
 ## 6. Route Read Endpoints (`RequireRouteRead`)
 
-| Method | Path | `allowAnonPublic` | `media:<dongle>` Token | Response & Notes |
+| Method | Path | `allowAnonPublic` | `media:<dongle>\|<route_id>` Token | Response & Notes |
 |---|---|---|---|---|
 | `GET` | `/v1/route/{fullname}` | Yes | No | `200` OpenAPI `Route` (includes `share_sig`, `share_exp` string, `share_expiry` int, `length` in miles, `max*`/`proc*`) |
 | `GET` | `/v1/route/{fullname}/files` | Yes | No | `200` `{"cameras","dcameras","ecameras","logs","qcameras","qlogs"}` signed URL arrays ending in `/{dongle}/{route}/{seg}/{file}?sig=...` |
@@ -197,7 +197,7 @@ Never public, never shared `viewer` users, never devices, and never accept scope
 
 ---
 
-## 8. Media Downloads (`RequireRouteRead`, `allowAnonPublic=true`, `media:<dongle>` allowed)
+## 8. Media Downloads (`RequireRouteRead`, `allowAnonPublic=true`, `media:<dongle>\|<route_id>` allowed)
 
 All downloads stream directly from S3 with HTTP `Range` passthrough (`206 Partial Content`, `Accept-Ranges: bytes`, `Cache-Control: private, max-age=31536000`).
 

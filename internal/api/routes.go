@@ -31,7 +31,7 @@ func (s *Server) handleGetRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	segs, _ := s.store.ListRouteSegments(r.Context(), fullname)
-	sig, _ := s.mintMediaToken(r, rt.DongleID)
+	sig, _ := s.mintMediaToken(r, rt.DongleID, rt.Fullname)
 	exp := time.Now().UTC().Add(mediaTokenTTL).Unix()
 	writeJSON(w, http.StatusOK, s.formatRoute(*rt, segs, sig, exp))
 }
@@ -48,7 +48,7 @@ func (s *Server) handlePatchRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	segs, _ := s.store.ListRouteSegments(r.Context(), fullname)
-	sig, _ := s.mintMediaToken(r, rt.DongleID)
+	sig, _ := s.mintMediaToken(r, rt.DongleID, rt.Fullname)
 	exp := time.Now().UTC().Add(mediaTokenTTL).Unix()
 	writeJSON(w, http.StatusOK, s.formatRoute(*rt, segs, sig, exp))
 }
@@ -62,7 +62,7 @@ func (s *Server) handlePreserveRoute(preserved bool) http.HandlerFunc {
 			return
 		}
 		segs, _ := s.store.ListRouteSegments(r.Context(), fullname)
-		sig, _ := s.mintMediaToken(r, rt.DongleID)
+		sig, _ := s.mintMediaToken(r, rt.DongleID, rt.Fullname)
 		exp := time.Now().UTC().Add(mediaTokenTTL).Unix()
 		resp := s.formatRoute(*rt, segs, sig, exp)
 		// Satisfy both comma-openapi.json (SuccessInteger) and openpilot-frontend (Route).
@@ -155,7 +155,6 @@ func (s *Server) handleListDeviceRoutesSegments(w http.ResponseWriter, r *http.R
 		writeStoreError(w, err)
 		return
 	}
-	sig, _ := s.mintMediaToken(r, dongleID)
 	exp := time.Now().UTC().Add(mediaTokenTTL).Unix()
 
 	out := make([]map[string]any, 0, len(routes))
@@ -171,6 +170,7 @@ func (s *Server) handleListDeviceRoutesSegments(w http.ResponseWriter, r *http.R
 			continue
 		}
 		segs, _ := s.store.ListRouteSegments(r.Context(), rt.Fullname)
+		sig, _ := s.mintMediaToken(r, rt.DongleID, rt.Fullname)
 		formatted := s.formatRoute(rt, segs, sig, exp)
 
 		segNums := make([]int, 0, len(segs))
@@ -209,7 +209,7 @@ func (s *Server) handleGetRouteFiles(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	sig, err := s.mintMediaToken(r, dongleID)
+	sig, err := s.mintMediaToken(r, dongleID, fullname)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to sign media urls")
 		return
@@ -264,7 +264,7 @@ func (s *Server) handleGetQCamPlaylist(w http.ResponseWriter, r *http.Request) {
 	}
 	sig := r.URL.Query().Get("sig")
 	if sig == "" {
-		if minted, err := s.mintMediaToken(r, dongleID); err == nil {
+		if minted, err := s.mintMediaToken(r, dongleID, fullname); err == nil {
 			sig = minted
 		}
 	}
@@ -302,7 +302,7 @@ func (s *Server) handleGetShareSignature(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, "invalid route fullname")
 		return
 	}
-	sig, err := s.mintMediaToken(r, dongleID)
+	sig, err := s.mintMediaToken(r, dongleID, fullname)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to sign share signature")
 		return
@@ -314,7 +314,7 @@ func (s *Server) handleGetShareSignature(w http.ResponseWriter, r *http.Request)
 	})
 }
 
-func (s *Server) mintMediaToken(r *http.Request, dongleID string) (string, error) {
+func (s *Server) mintMediaToken(r *http.Request, dongleID, fullname string) (string, error) {
 	identity := dongleID
 	if pr := auth.FromContext(r.Context()); pr != nil {
 		if pr.User != nil {
@@ -323,19 +323,14 @@ func (s *Server) mintMediaToken(r *http.Request, dongleID string) (string, error
 			identity = pr.Device.DongleID
 		}
 	}
-	return s.tokens.IssueScopedToken(identity, "media:"+dongleID, mediaTokenTTL)
+	return s.tokens.IssueScopedToken(identity, "media:"+fullname, mediaTokenTTL)
 }
 
 func (s *Server) formatRoutes(r *http.Request, routes []db.Route) []map[string]any {
 	out := make([]map[string]any, 0, len(routes))
-	sigByDongle := make(map[string]string)
 	exp := time.Now().UTC().Add(mediaTokenTTL).Unix()
 	for _, rt := range routes {
-		sig, ok := sigByDongle[rt.DongleID]
-		if !ok {
-			sig, _ = s.mintMediaToken(r, rt.DongleID)
-			sigByDongle[rt.DongleID] = sig
-		}
+		sig, _ := s.mintMediaToken(r, rt.DongleID, rt.Fullname)
 		segs, _ := s.store.ListRouteSegments(r.Context(), rt.Fullname)
 		out = append(out, s.formatRoute(rt, segs, sig, exp))
 	}

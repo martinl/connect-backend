@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -99,5 +100,39 @@ func TestIPRateLimiterTrustedProxyHeader(t *testing.T) {
 	reqSpoof.Header.Set("CF-Connecting-IP", "not-an-ip")
 	if got := trusted.clientIP(reqSpoof); got != "10.0.0.1" {
 		t.Fatalf("expected fallback 10.0.0.1 for invalid IP header, got %q", got)
+	}
+}
+
+func TestPublicRouteMediaTokenCannotAccessPrivateRoute(t *testing.T) {
+	env := setupTestEnv(t)
+	pubFull := env.dongle + "|" + env.pubRouteID
+	privFull := env.dongle + "|" + env.privRouteID
+
+	// Anonymous caller fetches share_signature for a public route.
+	rec := env.do(http.MethodGet, "/v1/route/"+pubFull+"/share_signature", "", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("public share_signature status = %d, want 200", rec.Code)
+	}
+	var sigResp struct {
+		Sig string `json:"sig"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &sigResp); err != nil || sigResp.Sig == "" {
+		t.Fatalf("invalid share_signature response: %s", rec.Body.String())
+	}
+
+	// Token must work on the public route itself.
+	if r := env.do(http.MethodGet, "/v1/route/"+pubFull+"/qcamera.m3u8?sig="+sigResp.Sig, "", ""); r.Code != http.StatusOK {
+		t.Fatalf("public playlist with pub sig = %d, want 200", r.Code)
+	}
+
+	// Same token must NOT grant access to any private route on the same dongle.
+	for _, target := range []string{
+		"/connectdata/" + env.dongle + "/" + env.privRouteID + "/0/coords.json?sig=" + sigResp.Sig,
+		"/connectdata/" + env.dongle + "/" + env.privRouteID + "/0/qcamera.ts?sig=" + sigResp.Sig,
+		"/v1/route/" + privFull + "/qcamera.m3u8?sig=" + sigResp.Sig,
+	} {
+		if r := env.do(http.MethodGet, target, "", ""); r.Code != http.StatusUnauthorized {
+			t.Fatalf("public route sig on private target %s: got %d, want 401 (body=%s)", target, r.Code, r.Body.String())
+		}
 	}
 }

@@ -135,7 +135,7 @@ func setupTestEnv(t *testing.T) *testEnv {
 	viewerTok, _ := tokens.IssueUserSession(viewer.ID.String(), time.Hour)
 	guestTok, _ := tokens.IssueUserSession(guest.ID.String(), time.Hour)
 	adminTok, _ := tokens.IssueUserSession(admin.ID.String(), time.Hour)
-	mediaTok, _ := tokens.IssueScopedToken(owner.ID.String(), "media:"+dongle, time.Hour)
+	mediaTok, _ := tokens.IssueScopedToken(owner.ID.String(), "media:"+dongle+"|"+privRouteID, time.Hour)
 	uploadTok, _ := tokens.IssueScopedToken(dongle, "upload:"+dongle, time.Hour)
 
 	return &testEnv{
@@ -336,8 +336,8 @@ func TestAuthZMatrix(t *testing.T) {
 			anon: 401, guest: 403, viewer: 403, otherDev: 403, owner: 200, admin: 200, mediaTok: 401,
 		},
 		{
-			name: "device nav next", method: "GET", path: "/v1/navigation/" + env.dongle + "/next",
-			anon: 401, guest: 403, viewer: 200, otherDev: 403, owner: 200, admin: 200, mediaTok: 401,
+			name: "device nav next (owner/device only — destructive pop)", method: "GET", path: "/v1/navigation/" + env.dongle + "/next",
+			anon: 401, guest: 403, viewer: 403, otherDev: 403, owner: 200, admin: 200, mediaTok: 401,
 		},
 		{
 			name: "device nav delete next (owner/device only)", method: "DELETE", path: "/v1/navigation/" + env.dongle + "/next",

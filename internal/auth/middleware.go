@@ -211,7 +211,7 @@ func (p *Policy) RequireRouteRead(dongleParam, routeParam, fullnameParam string,
 				return
 			}
 			if pr.Scope != "" {
-				if pr.Scope == "media:"+dongleID {
+				if pr.Scope == "media:"+fullname {
 					next.ServeHTTP(w, r)
 					return
 				}

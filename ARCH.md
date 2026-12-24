@@ -90,7 +90,7 @@ Device IDs follow openpilot's canonical derivation: `SHA-256(imei + imei2 + seri
 | `RequireDeviceAccess` | Device owner, shared viewer (`device_shares`), superuser, or matching device JWT (read-only endpoints) | Other users, other devices, scoped tokens |
 | `RequireDeviceOwner(allowDevice=true)` | Device owner (`owner_id` or `device_shares.role = 'owner'`), superuser, or matching device JWT | Shared viewers, other users, other devices, scoped tokens |
 | `RequireDeviceOwner(allowDevice=false)` | Device owner (`owner_id` or `device_shares.role = 'owner'`) or superuser only | Shared viewers, devices, other users, scoped tokens |
-| `RequireRouteRead` | Owner/shared viewer, superuser, matching device JWT, anonymous if `is_public = true` and `allowAnonPublic = true` (`GET /v1/route/{fullname}`, `/files`, `/share_signature`, `/qcamera.m3u8`, `/connectdata/*`), and (when enabled) `media:<dongle>` token | Unauthorized users/devices, `upload:*` tokens |
+| `RequireRouteRead` | Owner/shared viewer, superuser, matching device JWT, anonymous if `is_public = true` and `allowAnonPublic = true` (`GET /v1/route/{fullname}`, `/files`, `/share_signature`, `/qcamera.m3u8`, `/connectdata/*`), and (when enabled) route-scoped `media:<dongle>\|<route_id>` token | Unauthorized users/devices, other routes/dongles, `upload:*` tokens |
 | `RequireRouteWrite` | Device owner (`owner_id` or `device_shares.role = 'owner'`) or superuser only (`PATCH`, `POST`/`DELETE /preserve`, `DELETE /connectdata/delete/*`) | Anonymous (even if route is public), shared viewers, devices, **all scoped tokens** |
 | `RequireUploadDevice` | Matching device JWT or `upload:<dongle>` scoped token | Anonymous, users, other devices, `media:*` tokens |
 
@@ -123,7 +123,7 @@ Device upload endpoints (`/connectincoming/...`) only invoke `RawSegmentKey`, `B
 ### Streaming Upload & Download Behavior
 - **Uploads (`internal/api/uploads.go`)**: Enforces `MaxUploadBytes` (default `500 MiB`) via `http.MaxBytesReader` wrapped in a `countingReader` and streams directly into `S3Store.Put`. Updates `devices.storage_bytes`, upserts the segment/log row, and enqueues a durable `ingest_jobs` row.
 - **Downloads (`internal/api/media.go`, `uploads.go`)**: Streams directly from S3 with native HTTP `Range` passthrough (`206 Partial Content`, `Content-Range`, `Accept-Ranges: bytes`, `ETag`).
-- **HLS playlists (`GET /v1/route/{fullname}/qcamera.m3u8`)**: Generated dynamically from DB segment rows and probed `qcam_duration_sec` values, inserting `#EXT-X-DISCONTINUITY` on segment gaps and signing segment URLs with a scoped `media:<dongle>` token.
+- **HLS playlists (`GET /v1/route/{fullname}/qcamera.m3u8`)**: Generated dynamically from DB segment rows and probed `qcam_duration_sec` values, inserting `#EXT-X-DISCONTINUITY` on segment gaps and signing segment URLs with a route-scoped `media:<dongle>|<route_id>` token.
 - **Stitched video (`GET /connectdata/download/{dongle}/{route}/{file_type}`)**: Streams raw HEVC segments to a temporary file under `/tmp` (capped at `512 MiB` via `io.LimitReader`, returning `413` if exceeded), runs `ffmpeg.RemuxHEVCToMP4` (`h264_nvenc` if available or `libx264`, `-movflags +faststart`) behind a 2-slot semaphore (`30s` acquire timeout, `120s` encode timeout), streams the MP4 back, and removes temp files via `defer`.
 
 ---

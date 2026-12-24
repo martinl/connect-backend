@@ -118,7 +118,6 @@ func (s *Server) Router() chi.Router {
 		dev.Get("/v1/devices/{dongle_id}/routes", s.handleListDeviceRoutes)
 		dev.Get("/v1/devices/{dongle_id}/routes_segments", s.handleListDeviceRoutesSegments)
 		dev.Get("/v1/devices/{dongle_id}/routes/preserved", s.handleListPreservedRoutes)
-		dev.Get("/v1/navigation/{dongle_id}/next", s.handleGetNextDestination)
 		dev.Get("/v1/navigation/{dongle_id}/locations", s.handleGetLocations)
 		dev.Get("/connectdata/bootlog/{dongle_id}/{file}", s.handleDownloadBootlog)
 	})
@@ -129,6 +128,7 @@ func (s *Server) Router() chi.Router {
 		devOwn.Get("/v1.4/{dongle_id}/upload_url", s.handleGetUploadURL)
 		devOwn.Get("/ws/v2/{dongle_id}", s.athena.HandleDeviceWS)
 		devOwn.Get("/ws/{dongle_id}", s.athena.HandleDeviceWS)
+		devOwn.Get("/v1/navigation/{dongle_id}/next", s.handleGetNextDestination)
 		devOwn.Delete("/v1/navigation/{dongle_id}/next", s.handleDeleteNextDestination)
 	})
 
