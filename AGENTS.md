@@ -15,7 +15,7 @@ Core dependencies (see [go.mod](go.mod)):
 - Compression: `github.com/klauspost/compress`
 - Telemetry parsing: `capnproto.org/go/capnp/v3`, `golang.org/x/image`
 
-Go toolchain compatibility: keep `go.mod` aligned with `Dockerfile` (`go 1.24`).
+Go toolchain compatibility: keep `go.mod` aligned with `Dockerfile` (`go 1.27`).
 
 ## 2. Repository Layout
 
