@@ -14,6 +14,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/martinl/connect-backend/internal/db"
+	"github.com/martinl/connect-backend/internal/metrics"
 )
 
 const maxCloudlogsPerDevice = 200
@@ -100,12 +101,14 @@ func (h *AthenaHub) HandleDeviceWS(w http.ResponseWriter, r *http.Request) {
 		_ = old.conn.Close(websocket.StatusNormalClosure, "replaced")
 	}
 	h.devices[dongleID] = dc
+	metrics.SetAthenaDevices(len(h.devices))
 	h.mu.Unlock()
 	_ = h.store.SetDeviceOnline(r.Context(), dongleID, true)
 	defer func() {
 		h.mu.Lock()
 		if h.devices[dongleID] == dc {
 			delete(h.devices, dongleID)
+			metrics.SetAthenaDevices(len(h.devices))
 		}
 		h.mu.Unlock()
 		_ = h.store.SetDeviceOnline(context.Background(), dongleID, false)

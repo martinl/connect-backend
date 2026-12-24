@@ -16,6 +16,7 @@ import (
 	"github.com/martinl/connect-backend/internal/config"
 	"github.com/martinl/connect-backend/internal/db"
 	"github.com/martinl/connect-backend/internal/ingest"
+	"github.com/martinl/connect-backend/internal/metrics"
 	"github.com/martinl/connect-backend/internal/storage"
 )
 
@@ -74,6 +75,8 @@ func main() {
 	}
 
 	metricsMux := http.NewServeMux()
+	// Prometheus metrics live only on the internal METRICS_PORT listener (never the public router).
+	metricsMux.Handle("/metrics", metrics.Handler())
 	metricsMux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))

@@ -15,6 +15,7 @@ import (
 
 	"github.com/martinl/connect-backend/internal/db"
 	"github.com/martinl/connect-backend/internal/ffmpeg"
+	"github.com/martinl/connect-backend/internal/metrics"
 	"github.com/martinl/connect-backend/internal/storage"
 )
 
@@ -56,7 +57,10 @@ func (w *Worker) Run(ctx context.Context) {
 					w.log.Error("claim ingest job failed", "err", err)
 					break
 				}
-				if err := w.process(ctx, job); err != nil {
+				started := time.Now()
+				err = w.process(ctx, job)
+				metrics.ObserveIngestJob(job.Kind, err, time.Since(started))
+				if err != nil {
 					w.log.Warn("ingest job failed", "job_id", job.ID, "kind", job.Kind, "attempt", job.Attempts, "err", err)
 					retry := time.Now().UTC().Add(time.Duration(job.Attempts*job.Attempts*5) * time.Second)
 					_ = w.store.FailIngestJob(ctx, job.ID, err.Error(), retry)

@@ -37,7 +37,7 @@ Clean-sheet Go v2 backend for self-hosted openpilot Connect, replacing the legac
 ### Entrypoint (`cmd/server/`)
 | File | Purpose |
 |---|---|
-| `cmd/server/main.go` | Loads config, connects Postgres & runs embedded migrations, initializes S3 store, starts HTTP (`:3112`), internal health (`:9090`), Athena ping loop, and ingest worker with graceful shutdown |
+| `cmd/server/main.go` | Loads config, connects Postgres & runs embedded migrations, initializes S3 store, starts HTTP (`:3112`), internal metrics/health (`:9090`: `/metrics`, `/healthz`, `/readyz`), Athena ping loop, and ingest worker with graceful shutdown |
 
 ### Kubernetes Manifests (`deploy/k8s/`)
 | File | Purpose |
@@ -45,7 +45,8 @@ Clean-sheet Go v2 backend for self-hosted openpilot Connect, replacing the legac
 | `deploy/k8s/kustomization.yaml` | Kustomize base resource list bundling ConfigMap, Service, Deployment, and HTTPRoutes |
 | `deploy/k8s/configmap.yaml` | Runtime environment defaults (placeholder hostnames/S3 endpoint to customize per environment) |
 | `deploy/k8s/backend-service.yaml` | ClusterIP Service exposing ports `3112` (`http`) and `9090` (`metrics`) |
-| `deploy/k8s/backend-deployment.yaml` | Hardened non-root Deployment (`readOnlyRootFilesystem`, seccomp `RuntimeDefault`, startup/readiness/liveness probes on `:9090`, `/tmp` `emptyDir` with `sizeLimit: 2Gi`) |
+| `deploy/k8s/backend-deployment.yaml` | Hardened non-root Deployment (`readOnlyRootFilesystem`, seccomp `RuntimeDefault`, startup/readiness/liveness probes and Prometheus scrape annotations on `:9090`, `/tmp` `emptyDir` with `sizeLimit: 2Gi`) |
+| `deploy/k8s/servicemonitor.yaml` | Optional Prometheus Operator `ServiceMonitor` (`monitoring.coreos.com/v1`) scraping `:9090/metrics` every `30s` |
 | `deploy/k8s/httproutes.yaml` | Gateway API `HTTPRoute` manifests for `openpilot-api` and `openpilot-athena` (`600s` timeouts) |
 | `deploy/k8s/postgres-cnpg.yaml` | Optional CloudNativePG `Cluster` manifest (`openpilot-db`, Postgres 17, 20 Gi storage) |
 | `deploy/k8s/externalsecret.example.yaml` | External Secrets Operator v1 template for `connect-backend-secrets` |
@@ -69,6 +70,7 @@ Clean-sheet Go v2 backend for self-hosted openpilot Connect, replacing the legac
 | `internal/api/athena.go` | `AthenaHub` WebSocket manager, 200-entry cloudlog ring buffer, JSON-RPC relay (`POST /{dongle_id}`), offline `expiry` queueing, and 10s ping/delivery loop |
 | `internal/api/maps.go` | Opt-in `/maps/*` Mapbox proxy (enabled only when `MAPBOX_TOKEN` is set) with per-user (`200/day`) and global (`100/min`) rate limits |
 | `internal/api/authz_matrix_test.go` | Table-driven AuthZ matrix (25 routes × 6 principals), streaming upload policy tests, `Range` download tests, `TestFrontendContractCompat`, and `TestRouteQLogInspector` |
+| `internal/api/metrics_test.go` | Verifies `/metrics` is not exposed on the public API router and HTTP labels use route patterns without leaking tokens/IDs |
 | `internal/api/openapi_contract_test.go` | Ported OpenAPI 3.1 JSON Schema validator (`UseNumber()` integer checking) verifying all implemented Comma endpoints |
 | `internal/api/testdata/comma-openapi.json` | Upstream `commaai/comma-api` OpenAPI 3.1 fixture embedded for contract tests |
 
@@ -133,6 +135,12 @@ Clean-sheet Go v2 backend for self-hosted openpilot Connect, replacing the legac
 | `internal/ingest/inspect_test.go` | Unit tests for `qlog` inspector summary, filtering/pagination, thumbnail summarization, and limit clamping |
 | `internal/ingest/worker_test.go` | End-to-end worker test covering out-of-order `qlog` ingestion, `rlog` header validation, derived S3 keys, route summary, and bootlog processing |
 
+### Prometheus Metrics (`internal/metrics/`)
+| File | Purpose |
+|---|---|
+| `internal/metrics/metrics.go` | Dedicated Prometheus registry (Go runtime + process + app metrics), `chi` route-pattern HTTP middleware, Athena/upload/ingest instrumentation, and `/metrics` handler |
+| `internal/metrics/metrics_test.go` | Unit tests for route-pattern labeling, query redaction, and runtime/ingest metric counters and gauges |
+
 ### Object Storage (`internal/storage/`)
 | File | Purpose |
 |---|---|
@@ -150,7 +158,7 @@ Clean-sheet Go v2 backend for self-hosted openpilot Connect, replacing the legac
 |---|---|---|
 | `APP_ENV` | `development` | `development`, `production`, or `test` |
 | `PORT` | `3112` | HTTP API & WebSocket listen port |
-| `METRICS_PORT` | `9090` | Internal health/readiness port |
+| `METRICS_PORT` | `9090` | Internal Prometheus `/metrics`, `/healthz`, and `/readyz` port |
 | `DATABASE_URL` | `postgres://connect:connect@localhost:5432/connect?sslmode=disable` | PostgreSQL connection string |
 | `SERVER_SECRET` | *(required in non-test)* | HS512 JWT signing secret (at least 32 bytes decoded/raw) |
 | `API_ENDPOINT` | `http://localhost:3112` | Public base URL of this API |

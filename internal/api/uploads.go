@@ -15,6 +15,7 @@ import (
 
 	"github.com/martinl/connect-backend/internal/db"
 	"github.com/martinl/connect-backend/internal/ingest"
+	"github.com/martinl/connect-backend/internal/metrics"
 	"github.com/martinl/connect-backend/internal/storage"
 )
 
@@ -218,6 +219,8 @@ func (s *Server) streamUploadToS3(w http.ResponseWriter, r *http.Request, key, c
 		return 0, errors.New("payload too large")
 	}
 	cr := &countingReader{r: http.MaxBytesReader(w, r.Body, s.cfg.MaxUploadBytes)}
+	uploadDone := metrics.UploadStarted()
+	defer func() { uploadDone(cr.n) }()
 	size := int64(-1)
 	if r.ContentLength > 0 {
 		size = r.ContentLength

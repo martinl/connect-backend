@@ -8,6 +8,8 @@ resources:
   - httproutes.yaml
   # Optional cluster-managed Postgres (omit if using an external database):
   # - postgres-cnpg.yaml
+  # Optional Prometheus Operator ServiceMonitor (requires monitoring.coreos.com/v1 CRD):
+  # - servicemonitor.yaml
   # Create connect-backend-secrets manually or include externalsecret.example.yaml
   # (renamed & configured for your ClusterSecretStore) in an overlay.
 
