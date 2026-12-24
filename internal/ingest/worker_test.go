@@ -238,13 +238,20 @@ func TestWorkerProcessesOutOfOrderQLogsAndBootlog(t *testing.T) {
 		t.Fatalf("expected endTime=%v, got %v", baseTime.Add(119*time.Second), rt.EndTime)
 	}
 
-	// Verify device metadata updated.
+	// Verify device metadata and last_location updated (preserving newest timestamp despite out-of-order segments).
 	dev, err := store.GetDevice(ctx, dongleID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if dev.DeviceType != "tizi" || dev.OpenpilotVer != "0.9.8" {
 		t.Fatalf("unexpected device metadata: %+v", dev)
+	}
+	var lastLoc DeviceLocation
+	if err := json.Unmarshal(dev.LastLocation, &lastLoc); err != nil {
+		t.Fatalf("expected valid device LastLocation, got %q err=%v", string(dev.LastLocation), err)
+	}
+	if lastLoc.Lat != 59.4400 || lastLoc.Lng != 24.7536 || lastLoc.Time != baseTime.Add(119*time.Second).UnixMilli() {
+		t.Fatalf("expected newest seg1 LastLocation (59.4400), got %+v", lastLoc)
 	}
 
 	// Process bootlog job.

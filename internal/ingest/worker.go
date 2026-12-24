@@ -196,6 +196,10 @@ func (w *Worker) processQLog(ctx context.Context, p SegmentJobPayload) error {
 		}
 	}
 
+	if res.LastLocation != nil {
+		w.updateDeviceLastLocation(ctx, p.DongleID, res.LastLocation)
+	}
+
 	w.log.Info("qlog processed",
 		"key", p.Key,
 		"messages", res.ReadableMessages,
@@ -205,6 +209,28 @@ func (w *Worker) processQLog(ctx context.Context, p SegmentJobPayload) error {
 		"distance_m", res.DistanceMeters,
 	)
 	return nil
+}
+
+func (w *Worker) updateDeviceLastLocation(ctx context.Context, dongleID string, loc *DeviceLocation) {
+	dev, err := w.store.GetDevice(ctx, dongleID)
+	if err != nil {
+		return
+	}
+	if len(dev.LastLocation) > 0 {
+		var prev struct {
+			Time int64 `json:"time"`
+		}
+		if err := json.Unmarshal(dev.LastLocation, &prev); err == nil && prev.Time > loc.Time {
+			return
+		}
+	}
+	locBytes, err := json.Marshal(loc)
+	if err != nil {
+		return
+	}
+	if err := w.store.UpdateDeviceLocation(ctx, dongleID, locBytes); err != nil {
+		w.log.Warn("update device location failed", "dongle_id", dongleID, "err", err)
+	}
 }
 
 func (w *Worker) validateRLog(ctx context.Context, p SegmentJobPayload) error {
