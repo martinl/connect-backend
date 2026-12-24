@@ -8,13 +8,14 @@ import (
 )
 
 type User struct {
-	ID          uuid.UUID `json:"id"`
-	GitHubID    *int64    `json:"github_id,omitempty"`
-	Name        string    `json:"name"`
-	Email       *string   `json:"email,omitempty"`
-	IsSuperuser bool      `json:"superuser"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	ID              uuid.UUID  `json:"id"`
+	GitHubID        *int64     `json:"github_id,omitempty"`
+	Name            string     `json:"name"`
+	Email           *string    `json:"email,omitempty"`
+	IsSuperuser     bool       `json:"superuser"`
+	TokenValidAfter *time.Time `json:"-"`
+	CreatedAt       time.Time  `json:"created_at"`
+	UpdatedAt       time.Time  `json:"updated_at"`
 }
 
 type Device struct {

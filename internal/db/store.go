@@ -28,11 +28,13 @@ type Store interface {
 	GetUserByID(ctx context.Context, id uuid.UUID) (*User, error)
 	GetUserByEmail(ctx context.Context, email string) (*User, error)
 	ListUsers(ctx context.Context) ([]User, error)
+	RevokeUserTokens(ctx context.Context, userID uuid.UUID, validAfter time.Time) error
 
 	// Devices & access control
 	RegisterDevice(ctx context.Context, dongleID, imei, serial, publicKey string) (*Device, error)
 	GetDevice(ctx context.Context, dongleID string) (*Device, error)
 	EnsureUserDeviceAccess(ctx context.Context, userID uuid.UUID, dongleID string) (*Device, error)
+	EnsureUserDeviceOwner(ctx context.Context, userID uuid.UUID, dongleID string) (*Device, error)
 	PairDevice(ctx context.Context, dongleID string, userID uuid.UUID) (bool, error)
 	UnpairDevice(ctx context.Context, dongleID string) error
 	ListUserDevices(ctx context.Context, userID uuid.UUID) ([]Device, error)

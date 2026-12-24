@@ -69,7 +69,8 @@ Clean-sheet Go v2 backend for self-hosted openpilot Connect, replacing the legac
 | `internal/api/uploads.go` | Upload URL minting (`/upload_url`, `/upload_urls` with `headers`), streaming `PUT /connectincoming/*` handlers, `countingReader`, and `Range`-aware `streamFromS3` |
 | `internal/api/athena.go` | `AthenaHub` WebSocket manager, 200-entry cloudlog ring buffer, JSON-RPC relay (`POST /{dongle_id}`), offline `expiry` queueing, and 10s ping/delivery loop |
 | `internal/api/maps.go` | Opt-in `/maps/*` Mapbox proxy (enabled only when `MAPBOX_TOKEN` is set) with per-user (`200/day`) and global (`100/min`) rate limits |
-| `internal/api/authz_matrix_test.go` | Table-driven AuthZ matrix (25 routes × 6 principals), streaming upload policy tests, `Range` download tests, `TestFrontendContractCompat`, and `TestRouteQLogInspector` |
+| `internal/api/authz_matrix_test.go` | Table-driven AuthZ matrix (30 routes × 7 principals incl. shared `viewer`), security header checks, streaming upload policy tests, `Range` download tests, `TestFrontendContractCompat`, and `TestRouteQLogInspector` |
+| `internal/api/security_test.go` | Tests server-side logout JWT revocation, `/maps/*` method/path allowlist hardening, `TRUSTED_PROXY_HEADER` rate-limit IP handling, and `Cache-Control: no-store` |
 | `internal/api/metrics_test.go` | Verifies `/metrics` is not exposed on the public API router and HTTP labels use route patterns without leaking tokens/IDs |
 | `internal/api/openapi_contract_test.go` | Ported OpenAPI 3.1 JSON Schema validator (`UseNumber()` integer checking) verifying all implemented Comma endpoints |
 | `internal/api/testdata/comma-openapi.json` | Upstream `commaai/comma-api` OpenAPI 3.1 fixture embedded for contract tests |
@@ -78,7 +79,7 @@ Clean-sheet Go v2 backend for self-hosted openpilot Connect, replacing the legac
 | File | Purpose |
 |---|---|
 | `internal/auth/tokens.go` | HS512 user/scoped JWT issuance & verification, RS/ES device/register/pair JWT verification, `ScopeAllowsPath`, `GenerateDongleID`, and coturn HMAC-SHA1 credential generation |
-| `internal/auth/middleware.go` | Centralized `Policy` middleware (`Authenticate`, `RequireUser`, `RequireAdmin`, `RequireDeviceAccess`, `RequireRouteRead`, `RequireRouteWrite`, `RequireUploadDevice`) |
+| `internal/auth/middleware.go` | Centralized `Policy` middleware (`Authenticate` w/ `token_valid_after` revocation, `RequireUser`, `RequireAdmin`, `RequireDeviceAccess`, `RequireDeviceOwner`, `RequireRouteRead`, `RequireRouteWrite`, `RequireUploadDevice`) |
 | `internal/auth/tokens_test.go` | Unit tests for JWT issuance/verification, scope boundaries, dongle ID derivation, and TURN credentials |
 
 ### Cap'n Proto Cereal Bindings (`internal/cereal/`)
@@ -112,6 +113,7 @@ Clean-sheet Go v2 backend for self-hosted openpilot Connect, replacing the legac
 | `internal/db/memory.go` | Thread-safe `MemoryStore` mirroring `PostgresStore` semantics for unit and contract tests |
 | `internal/db/migrations/001_init.sql` | Initial 8-table schema (`users`, `devices`, `device_shares`, `routes`, `segments`, `device_logs`, `device_messages`, `ingest_jobs`) |
 | `internal/db/migrations/002_segment_gps.sql` | Adds `has_gps`, `start_lat`, `start_lng`, `end_lat`, and `end_lng` columns to `segments` |
+| `internal/db/migrations/003_user_token_valid_after.sql` | Adds `token_valid_after` column to `users` for server-side JWT revocation on logout |
 | `internal/db/route_summary_test.go` | Unit tests for `computeRouteSummary` and `MemoryStore.GetDeviceStats` minutes parity |
 | `internal/db/postgres_integration_test.go` | Live Postgres integration test (`TEST_DATABASE_URL`) using an isolated temporary schema, idempotent migrations, and concurrent `FOR UPDATE` / `SKIP LOCKED` checks |
 
@@ -176,6 +178,7 @@ Clean-sheet Go v2 backend for self-hosted openpilot Connect, replacing the legac
 | `COOKIE_DOMAIN` | `""` | Optional cookie domain |
 | `REGISTRATION_ENABLED` | `true` | Allow `/v2/pilotauth` device registration |
 | `OAUTH_ALLOW_LOCALHOST` | `false` | Permit `localhost`/`127.0.0.1` in OAuth redirect state |
+| `TRUSTED_PROXY_HEADER` | `""` | Optional trusted client-IP header for auth rate limiting (e.g. `CF-Connecting-IP`); falls back to `RemoteAddr` |
 | `MAPBOX_TOKEN` | `""` | Enables opt-in `/maps/*` proxy when set |
 | `STUN_URL` | `stun:stun.l.google.com:19302` | STUN URL returned by `/v1/ice_servers` and `/v1/me/turn` |
 | `TURN_URL` | `""` | Optional TURN server URL |

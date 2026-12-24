@@ -36,7 +36,7 @@ Go toolchain compatibility: keep `go.mod` aligned with `Dockerfile` (`go 1.27`).
 
 1. **Centralized AuthZ**
    - Never hand-roll ownership, sharing, or superuser checks inside handlers.
-   - Attach one of the centralized `Policy` middlewares in `internal/api/server.go`: `RequireUser`, `RequireAdmin`, `RequireDeviceAccess`, `RequireRouteRead`, `RequireRouteWrite`, or `RequireUploadDevice`.
+   - Attach one of the centralized `Policy` middlewares in `internal/api/server.go`: `RequireUser`, `RequireAdmin`, `RequireDeviceAccess`, `RequireDeviceOwner`, `RequireRouteRead`, `RequireRouteWrite`, or `RequireUploadDevice`.
    - Every new endpoint must be added to `internal/api/authz_matrix_test.go`.
    - Route write/delete endpoints must never be public or accept scoped media/upload tokens.
 

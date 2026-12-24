@@ -113,6 +113,19 @@ func (m *MemoryStore) ListUsers(context.Context) ([]User, error) {
 	return out, nil
 }
 
+func (m *MemoryStore) RevokeUserTokens(_ context.Context, userID uuid.UUID, validAfter time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	u, ok := m.users[userID]
+	if !ok {
+		return ErrNotFound
+	}
+	t := validAfter.UTC()
+	u.TokenValidAfter = &t
+	u.UpdatedAt = time.Now().UTC()
+	return nil
+}
+
 func (m *MemoryStore) RegisterDevice(_ context.Context, dongleID, imei, serial, publicKey string) (*Device, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -172,6 +185,26 @@ func (m *MemoryStore) EnsureUserDeviceAccess(_ context.Context, userID uuid.UUID
 	}
 	cp := *d
 	return &cp, nil
+}
+
+func (m *MemoryStore) EnsureUserDeviceOwner(_ context.Context, userID uuid.UUID, dongleID string) (*Device, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	d, ok := m.devices[dongleID]
+	if !ok {
+		return nil, ErrForbidden
+	}
+	if d.OwnerID != nil && *d.OwnerID == userID {
+		cp := *d
+		return &cp, nil
+	}
+	if sm, ok := m.shares[dongleID]; ok {
+		if sh, shared := sm[userID]; shared && sh.Role == "owner" {
+			cp := *d
+			return &cp, nil
+		}
+	}
+	return nil, ErrForbidden
 }
 
 func (m *MemoryStore) PairDevice(_ context.Context, dongleID string, userID uuid.UUID) (bool, error) {

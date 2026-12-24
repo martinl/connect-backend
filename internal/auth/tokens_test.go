@@ -83,24 +83,35 @@ func TestScopeAllowsPath(t *testing.T) {
 	if !ScopeAllowsPath("", "/v1/me") {
 		t.Fatal("unscoped token should pass path check")
 	}
-	if !ScopeAllowsPath("media:1d3dc3e03047b0c7", "/connectdata/1d3dc3e03047b0c7/2024-02-05--16-22-28/0/qcamera.ts") {
-		t.Fatal("media token should allow matching connectdata path")
+	const scope = "media:1d3dc3e03047b0c7|2024-02-05--16-22-28"
+	if !ScopeAllowsPath(scope, "/connectdata/1d3dc3e03047b0c7/2024-02-05--16-22-28/0/qcamera.ts") {
+		t.Fatal("media token should allow matching connectdata route path")
 	}
-	if !ScopeAllowsPath("media:1d3dc3e03047b0c7", "/connectdata/download/1d3dc3e03047b0c7/2024-02-05--16-22-28/fcamera") {
-		t.Fatal("media token should allow matching stitched download path")
+	if !ScopeAllowsPath(scope, "/connectdata/download/1d3dc3e03047b0c7/2024-02-05--16-22-28/fcamera") {
+		t.Fatal("media token should allow matching stitched download route path")
 	}
-	if !ScopeAllowsPath("media:1d3dc3e03047b0c7", "/v1/route/1d3dc3e03047b0c7|2024-02-05--16-22-28/qcamera.m3u8") {
+	if !ScopeAllowsPath(scope, "/v1/route/1d3dc3e03047b0c7|2024-02-05--16-22-28/qcamera.m3u8") {
 		t.Fatal("media token should allow matching playlist path")
+	}
+	if !ScopeAllowsPath(scope, "/v1/route/1d3dc3e03047b0c7%7C2024-02-05--16-22-28/qcamera.m3u8") {
+		t.Fatal("media token should allow encoded pipe playlist path")
 	}
 	for _, denied := range []string{
 		"/v1/me",
 		"/v1/route/1d3dc3e03047b0c7|2024-02-05--16-22-28",
 		"/connectdata/delete/1d3dc3e03047b0c7/2024-02-05--16-22-28",
+		"/connectdata/1d3dc3e03047b0c7/2024-02-05--17-00-00/0/qcamera.ts",
+		"/connectdata/download/1d3dc3e03047b0c7/2024-02-05--17-00-00/fcamera",
+		"/v1/route/1d3dc3e03047b0c7|2024-02-05--17-00-00/qcamera.m3u8",
 		"/connectdata/aaaaaaaaaaaaaaaa/2024-02-05--16-22-28/0/qcamera.ts",
 	} {
-		if ScopeAllowsPath("media:1d3dc3e03047b0c7", denied) {
+		if ScopeAllowsPath(scope, denied) {
 			t.Fatalf("media token must NOT allow %s", denied)
 		}
+	}
+	// Dongle-only media scope must fail closed.
+	if ScopeAllowsPath("media:1d3dc3e03047b0c7", "/connectdata/1d3dc3e03047b0c7/2024-02-05--16-22-28/0/qcamera.ts") {
+		t.Fatal("dongle-only media scope must be rejected")
 	}
 	if !ScopeAllowsPath("upload:1d3dc3e03047b0c7", "/connectincoming/1d3dc3e03047b0c7/boot/a.bz2") {
 		t.Fatal("upload token should allow matching connectincoming path")
