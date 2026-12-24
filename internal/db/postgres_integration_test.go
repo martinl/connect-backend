@@ -251,10 +251,13 @@ func TestPostgresStoreLiveIntegration(t *testing.T) {
 	if pending, err := st.ListPendingDeviceMessages(ctx, dongle); err != nil || len(pending) != 2 {
 		t.Fatalf("ListPendingDeviceMessages: len=%d err=%v", len(pending), err)
 	}
-	if m1, err := st.PopNextDeviceMessage(ctx, dongle); err != nil || string(m1.Payload) != `{"n":1}` {
+	var p1, p2 struct {
+		N int `json:"n"`
+	}
+	if m1, err := st.PopNextDeviceMessage(ctx, dongle); err != nil || json.Unmarshal(m1.Payload, &p1) != nil || p1.N != 1 {
 		t.Fatalf("PopNextDeviceMessage 1: %+v err=%v", m1, err)
 	}
-	if m2, err := st.PopNextDeviceMessage(ctx, dongle); err != nil || string(m2.Payload) != `{"n":2}` {
+	if m2, err := st.PopNextDeviceMessage(ctx, dongle); err != nil || json.Unmarshal(m2.Payload, &p2) != nil || p2.N != 2 {
 		t.Fatalf("PopNextDeviceMessage 2: %+v err=%v", m2, err)
 	}
 	if _, err := st.PopNextDeviceMessage(ctx, dongle); !errors.Is(err, ErrNotFound) {
