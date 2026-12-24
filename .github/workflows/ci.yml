@@ -45,7 +45,7 @@ jobs:
           '
 
   test:
-    name: Vet, Test & Audit
+    name: Vet, Test & Build
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -141,6 +141,14 @@ jobs:
           if-no-files-found: warn
       - name: Build static binary
         run: CGO_ENABLED=0 go build -o bin/connect-backend ./cmd/server
+
+  govulncheck:
+    name: Vulnerability Scan (govulncheck)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
       - name: govulncheck
         uses: golang/govulncheck-action@v1
         with:
@@ -148,7 +156,7 @@ jobs:
 
   build-and-push:
     name: Build, Scan & Push Image
-    needs: [lint, test]
+    needs: [lint, test, govulncheck]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
