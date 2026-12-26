@@ -114,6 +114,7 @@ Clean-sheet Go v2 backend for self-hosted openpilot Connect, replacing the legac
 | `internal/db/migrations/001_init.sql` | Initial 8-table schema (`users`, `devices`, `device_shares`, `routes`, `segments`, `device_logs`, `device_messages`, `ingest_jobs`) |
 | `internal/db/migrations/002_segment_gps.sql` | Adds `has_gps`, `start_lat`, `start_lng`, `end_lat`, and `end_lng` columns to `segments` |
 | `internal/db/migrations/003_user_token_valid_after.sql` | Adds `token_valid_after` column to `users` for server-side JWT revocation on logout |
+| `internal/db/migrations/004_oauth_codes.sql` | Adds `oauth_codes` table for single-use 60s mobile OAuth exchange codes |
 | `internal/db/route_summary_test.go` | Unit tests for `computeRouteSummary` and `MemoryStore.GetDeviceStats` minutes parity |
 | `internal/db/postgres_integration_test.go` | Live Postgres integration test (`TEST_DATABASE_URL`) using an isolated temporary schema, idempotent migrations, and concurrent `FOR UPDATE` / `SKIP LOCKED` checks |
 
@@ -176,6 +177,7 @@ Clean-sheet Go v2 backend for self-hosted openpilot Connect, replacing the legac
 | `GITHUB_CLIENT_SECRET` | `""` | GitHub OAuth app client secret |
 | `COOKIE_NAME` | `jwt` | Session cookie name |
 | `COOKIE_DOMAIN` | `""` | Optional cookie domain |
+| `MOBILE_OAUTH_REDIRECT_URI` | `connect://auth` | Exact allowlisted mobile OAuth callback URI for `return_to` |
 | `REGISTRATION_ENABLED` | `true` | Allow `/v2/pilotauth` device registration |
 | `OAUTH_ALLOW_LOCALHOST` | `false` | Permit `localhost`/`127.0.0.1` in OAuth redirect state |
 | `TRUSTED_PROXY_HEADER` | `""` | Optional trusted client-IP header for auth rate limiting (e.g. `CF-Connecting-IP`); falls back to `RemoteAddr` |

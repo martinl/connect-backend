@@ -285,3 +285,104 @@ func TestDownloadDerivedBootlog(t *testing.T) {
 		t.Fatalf("expected 400 for non-.unlog derived bootlog, got %d", bad.Code)
 	}
 }
+
+func TestGitHubMobileOAuthFlow(t *testing.T) {
+	env := setupTestEnv(t)
+	env.srv.cfg.GitHubClientID = "gh-client-1"
+	env.srv.cfg.GitHubClientSecret = "gh-secret-1"
+	env.srv.cfg.APIEndpoint = "https://api.example.com"
+	env.srv.cfg.FrontendURL = "https://connect.example.com"
+	env.srv.cfg.MobileOAuthRedirectURI = "connect://auth"
+
+	env.srv.oauthClient = &http.Client{
+		Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+			switch r.URL.Path {
+			case "/login/oauth/access_token":
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"access_token":"gho_mobile_tok"}`)),
+				}, nil
+			case "/user":
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"id":5150,"login":"bob","email":"bob@example.com"}`)),
+				}, nil
+			default:
+				return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader(""))}, nil
+			}
+		}),
+	}
+
+	// Non-allowlisted custom scheme must be rejected.
+	if bad := env.do(http.MethodGet, "/v2/auth/h/login?return_to="+url.QueryEscape("evil://auth"), "", ""); bad.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for non-allowlisted scheme, got %d", bad.Code)
+	}
+
+	// Allowlisted mobile return_to starts OAuth flow.
+	loginRec := env.do(http.MethodGet, "/v2/auth/h/login?return_to="+url.QueryEscape("connect://auth"), "", "")
+	if loginRec.Code != http.StatusFound {
+		t.Fatalf("GET /v2/auth/h/login mobile = %d, want 302", loginRec.Code)
+	}
+	ghLoc, err := url.Parse(loginRec.Header().Get("Location"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := ghLoc.Query().Get("state")
+	var txCookie *http.Cookie
+	for _, c := range loginRec.Result().Cookies() {
+		if c.Name == oauthTxCookieName {
+			txCookie = c
+		}
+	}
+
+	// Callback redirects to connect://auth?code=<one_time_code> without setting a session cookie.
+	cbReq := httptest.NewRequest(http.MethodGet, "/v2/auth/h/redirect?code=gh_mobile_code&state="+url.QueryEscape(state), nil)
+	cbReq.AddCookie(txCookie)
+	cbRec := httptest.NewRecorder()
+	env.router.ServeHTTP(cbRec, cbReq)
+	if cbRec.Code != http.StatusFound {
+		t.Fatalf("GET /v2/auth/h/redirect mobile = %d, want 302 (%s)", cbRec.Code, cbRec.Body.String())
+	}
+	mobLoc, err := url.Parse(cbRec.Header().Get("Location"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mobLoc.Scheme != "connect" || mobLoc.Host != "auth" {
+		t.Fatalf("unexpected mobile redirect: %s", mobLoc.String())
+	}
+	oneTimeCode := mobLoc.Query().Get("code")
+	if oneTimeCode == "" {
+		t.Fatalf("expected one-time code in mobile redirect: %s", mobLoc.String())
+	}
+	for _, c := range cbRec.Result().Cookies() {
+		if c.Name == env.srv.cfg.CookieName && c.Value != "" {
+			t.Fatalf("mobile redirect should not set session cookie")
+		}
+	}
+
+	// Exchange one-time code for JWT.
+	exRec := env.do(http.MethodPost, "/v2/auth/mobile/exchange", "", `{"code":"`+oneTimeCode+`"}`)
+	if exRec.Code != http.StatusOK {
+		t.Fatalf("POST /v2/auth/mobile/exchange = %d, want 200 (%s)", exRec.Code, exRec.Body.String())
+	}
+	var exBody struct {
+		AccessToken string `json:"access_token"`
+	}
+	if err := json.Unmarshal(exRec.Body.Bytes(), &exBody); err != nil || exBody.AccessToken == "" {
+		t.Fatalf("invalid exchange response: %s", exRec.Body.String())
+	}
+
+	// Replaying the same code must fail with 401.
+	replay := env.do(http.MethodPost, "/v2/auth/mobile/exchange", "", `{"code":"`+oneTimeCode+`"}`)
+	if replay.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on code replay, got %d", replay.Code)
+	}
+
+	// Exchanged JWT authenticates /v1/me.
+	me := env.do(http.MethodGet, "/v1/me", exBody.AccessToken, "")
+	if me.Code != http.StatusOK || !strings.Contains(me.Body.String(), `"bob"`) {
+		t.Fatalf("GET /v1/me with mobile token = %d body=%s", me.Code, me.Body.String())
+	}
+}

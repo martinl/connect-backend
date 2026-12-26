@@ -11,28 +11,35 @@ import (
 	"github.com/google/uuid"
 )
 
+type memOAuthCode struct {
+	userID    uuid.UUID
+	expiresAt time.Time
+}
+
 // MemoryStore is an in-memory Store implementation for unit and AuthZ matrix tests.
 type MemoryStore struct {
-	mu       sync.RWMutex
-	users    map[uuid.UUID]*User
-	devices  map[string]*Device
-	shares   map[string]map[uuid.UUID]DeviceShare
-	routes   map[string]*Route
-	segments map[string]map[int]*Segment
-	logs     []*DeviceLog
-	messages []*DeviceMessage
-	jobs     []*IngestJob
-	nextID   int64
+	mu         sync.RWMutex
+	users      map[uuid.UUID]*User
+	devices    map[string]*Device
+	shares     map[string]map[uuid.UUID]DeviceShare
+	routes     map[string]*Route
+	segments   map[string]map[int]*Segment
+	logs       []*DeviceLog
+	messages   []*DeviceMessage
+	jobs       []*IngestJob
+	oauthCodes map[string]memOAuthCode
+	nextID     int64
 }
 
 func NewMemoryStore() *MemoryStore {
 	return &MemoryStore{
-		users:    make(map[uuid.UUID]*User),
-		devices:  make(map[string]*Device),
-		shares:   make(map[string]map[uuid.UUID]DeviceShare),
-		routes:   make(map[string]*Route),
-		segments: make(map[string]map[int]*Segment),
-		nextID:   1,
+		users:      make(map[uuid.UUID]*User),
+		devices:    make(map[string]*Device),
+		shares:     make(map[string]map[uuid.UUID]DeviceShare),
+		routes:     make(map[string]*Route),
+		segments:   make(map[string]map[int]*Segment),
+		oauthCodes: make(map[string]memOAuthCode),
+		nextID:     1,
 	}
 }
 
@@ -808,4 +815,34 @@ func (m *MemoryStore) GetSystemStats(context.Context) (*SystemStats, error) {
 		}
 	}
 	return &st, nil
+}
+
+func (m *MemoryStore) CreateOAuthCode(_ context.Context, codeHash string, userID uuid.UUID, expiresAt time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.oauthCodes == nil {
+		m.oauthCodes = make(map[string]memOAuthCode)
+	}
+	now := time.Now().UTC()
+	for k, v := range m.oauthCodes {
+		if !v.expiresAt.After(now) {
+			delete(m.oauthCodes, k)
+		}
+	}
+	m.oauthCodes[codeHash] = memOAuthCode{userID: userID, expiresAt: expiresAt}
+	return nil
+}
+
+func (m *MemoryStore) ConsumeOAuthCode(_ context.Context, codeHash string) (uuid.UUID, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	entry, ok := m.oauthCodes[codeHash]
+	if !ok {
+		return uuid.Nil, ErrNotFound
+	}
+	delete(m.oauthCodes, codeHash)
+	if !entry.expiresAt.After(time.Now().UTC()) {
+		return uuid.Nil, ErrNotFound
+	}
+	return entry.userID, nil
 }

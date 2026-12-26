@@ -41,11 +41,12 @@ type Config struct {
 	GitHubClientID     string
 	GitHubClientSecret string
 
-	CookieName          string
-	CookieDomain        string
-	RegistrationEnabled bool
-	OAuthAllowLocalhost bool
-	TrustedProxyHeader  string
+	CookieName             string
+	CookieDomain           string
+	MobileOAuthRedirectURI string
+	RegistrationEnabled    bool
+	OAuthAllowLocalhost    bool
+	TrustedProxyHeader     string
 
 	MapboxToken string
 	StunURL     string
@@ -58,32 +59,33 @@ type Config struct {
 // Load reads Config from environment variables and validates security invariants.
 func Load() (*Config, error) {
 	cfg := &Config{
-		AppEnv:              getEnv("APP_ENV", "development"),
-		Port:                getEnvInt("PORT", 3112),
-		MetricsPort:         getEnvInt("METRICS_PORT", 9090),
-		DatabaseURL:         getEnv("DATABASE_URL", "postgres://connect:connect@localhost:5432/connect?sslmode=disable"),
-		ServerSecret:        os.Getenv("SERVER_SECRET"),
-		APIEndpoint:         strings.TrimRight(getEnv("API_ENDPOINT", "http://localhost:3112"), "/"),
-		WSEndpoint:          strings.TrimRight(getEnv("WS_ENDPOINT", "ws://localhost:3112"), "/"),
-		FrontendURL:         strings.TrimRight(getEnv("FRONTEND_URL", "http://localhost:5173"), "/"),
-		S3Endpoint:          strings.TrimRight(os.Getenv("S3_ENDPOINT"), "/"),
-		S3Region:            getEnv("S3_REGION", "us-east-1"),
-		S3Bucket:            getEnv("S3_BUCKET", "openpilot"),
-		S3AccessKeyID:       os.Getenv("S3_ACCESS_KEY_ID"),
-		S3SecretAccessKey:   os.Getenv("S3_SECRET_ACCESS_KEY"),
-		S3PathStyle:         getEnvBool("S3_PATH_STYLE", true),
-		GitHubClientID:      os.Getenv("GITHUB_CLIENT_ID"),
-		GitHubClientSecret:  os.Getenv("GITHUB_CLIENT_SECRET"),
-		CookieName:          getEnv("COOKIE_NAME", "jwt"),
-		CookieDomain:        strings.TrimSpace(os.Getenv("COOKIE_DOMAIN")),
-		RegistrationEnabled: getEnvBool("REGISTRATION_ENABLED", true),
-		OAuthAllowLocalhost: getEnvBool("OAUTH_ALLOW_LOCALHOST", false),
-		TrustedProxyHeader:  strings.TrimSpace(os.Getenv("TRUSTED_PROXY_HEADER")),
-		MapboxToken:         strings.TrimSpace(os.Getenv("MAPBOX_TOKEN")),
-		StunURL:             getEnv("STUN_URL", "stun:stun.l.google.com:19302"),
-		TurnURL:             strings.TrimSpace(os.Getenv("TURN_URL")),
-		TurnSecret:          strings.TrimSpace(os.Getenv("TURN_SECRET")),
-		MaxUploadBytes:      getEnvInt64("MAX_UPLOAD_BYTES", 500*1024*1024),
+		AppEnv:                 getEnv("APP_ENV", "development"),
+		Port:                   getEnvInt("PORT", 3112),
+		MetricsPort:            getEnvInt("METRICS_PORT", 9090),
+		DatabaseURL:            getEnv("DATABASE_URL", "postgres://connect:connect@localhost:5432/connect?sslmode=disable"),
+		ServerSecret:           os.Getenv("SERVER_SECRET"),
+		APIEndpoint:            strings.TrimRight(getEnv("API_ENDPOINT", "http://localhost:3112"), "/"),
+		WSEndpoint:             strings.TrimRight(getEnv("WS_ENDPOINT", "ws://localhost:3112"), "/"),
+		FrontendURL:            strings.TrimRight(getEnv("FRONTEND_URL", "http://localhost:5173"), "/"),
+		S3Endpoint:             strings.TrimRight(os.Getenv("S3_ENDPOINT"), "/"),
+		S3Region:               getEnv("S3_REGION", "us-east-1"),
+		S3Bucket:               getEnv("S3_BUCKET", "openpilot"),
+		S3AccessKeyID:          os.Getenv("S3_ACCESS_KEY_ID"),
+		S3SecretAccessKey:      os.Getenv("S3_SECRET_ACCESS_KEY"),
+		S3PathStyle:            getEnvBool("S3_PATH_STYLE", true),
+		GitHubClientID:         os.Getenv("GITHUB_CLIENT_ID"),
+		GitHubClientSecret:     os.Getenv("GITHUB_CLIENT_SECRET"),
+		CookieName:             getEnv("COOKIE_NAME", "jwt"),
+		CookieDomain:           strings.TrimSpace(os.Getenv("COOKIE_DOMAIN")),
+		MobileOAuthRedirectURI: strings.TrimSpace(getEnv("MOBILE_OAUTH_REDIRECT_URI", "connect://auth")),
+		RegistrationEnabled:    getEnvBool("REGISTRATION_ENABLED", true),
+		OAuthAllowLocalhost:    getEnvBool("OAUTH_ALLOW_LOCALHOST", false),
+		TrustedProxyHeader:     strings.TrimSpace(os.Getenv("TRUSTED_PROXY_HEADER")),
+		MapboxToken:            strings.TrimSpace(os.Getenv("MAPBOX_TOKEN")),
+		StunURL:                getEnv("STUN_URL", "stun:stun.l.google.com:19302"),
+		TurnURL:                strings.TrimSpace(os.Getenv("TURN_URL")),
+		TurnSecret:             strings.TrimSpace(os.Getenv("TURN_SECRET")),
+		MaxUploadBytes:         getEnvInt64("MAX_UPLOAD_BYTES", 500*1024*1024),
 	}
 
 	if cfg.AppEnv != "test" {

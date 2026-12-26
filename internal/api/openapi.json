@@ -1776,7 +1776,7 @@
             "schema": {
               "type": "string"
             },
-            "description": "Optional relative frontend path to redirect to after login (default /)"
+            "description": "Optional relative frontend path (default /) or allowlisted mobile redirect URI (e.g. connect://auth)"
           }
         ],
         "responses": {
@@ -2862,6 +2862,64 @@
         "responses": {
           "201": {
             "description": "Uploaded"
+          }
+        }
+      }
+    },
+    "/v2/auth/mobile/exchange": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Exchange mobile OAuth one-time code for user JWT",
+        "description": "Exchanges the single-use 60s code returned to MOBILE_OAUTH_REDIRECT_URI (connect://auth?code=...) for a user session JWT.",
+        "security": [
+          {
+            "AuthPublic": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "User session JWT",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "access_token": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "access_token"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing or malformed code"
+          },
+          "401": {
+            "description": "Invalid or expired exchange code"
           }
         }
       }

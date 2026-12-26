@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,7 +26,10 @@ import (
 	"github.com/martinl/connect-backend/internal/db"
 )
 
-const userSessionTTL = 90 * 24 * time.Hour
+const (
+	userSessionTTL = 90 * 24 * time.Hour
+	oauthCodeTTL   = 60 * time.Second
+)
 
 type ipLimiterEntry struct {
 	lim      *rate.Limiter
@@ -270,6 +274,20 @@ func randomBase64URL(n int) (string, error) {
 	return base64.RawURLEncoding.EncodeToString(b), nil
 }
 
+func hashOAuthCode(raw string) string {
+	sum := sha256.Sum256([]byte(raw))
+	return hex.EncodeToString(sum[:])
+}
+
+func (s *Server) validateReturnTo(raw string) (target string, isMobile bool, ok bool) {
+	trimmed := strings.TrimSpace(raw)
+	if s.cfg != nil && s.cfg.MobileOAuthRedirectURI != "" && trimmed == s.cfg.MobileOAuthRedirectURI {
+		return s.cfg.MobileOAuthRedirectURI, true, true
+	}
+	path, ok := sanitizeReturnTo(trimmed)
+	return path, false, ok
+}
+
 func sanitizeReturnTo(raw string) (string, bool) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -316,7 +334,7 @@ func (s *Server) handleGitHubLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "github oauth not configured")
 		return
 	}
-	returnTo, ok := sanitizeReturnTo(r.URL.Query().Get("return_to"))
+	returnTo, _, ok := s.validateReturnTo(r.URL.Query().Get("return_to"))
 	if !ok {
 		writeError(w, http.StatusBadRequest, "invalid return_to path")
 		return
@@ -415,18 +433,69 @@ func (s *Server) handleGitHubRedirect(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
+	returnTo, isMobile, ok := s.validateReturnTo(tx.ReturnTo)
+	if !ok {
+		returnTo = "/"
+		isMobile = false
+	}
+	if isMobile {
+		oneTimeCode, err := randomBase64URL(32)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to issue exchange code")
+			return
+		}
+		if err := s.store.CreateOAuthCode(r.Context(), hashOAuthCode(oneTimeCode), user.ID, time.Now().UTC().Add(oauthCodeTTL)); err != nil {
+			writeStoreError(w, err)
+			return
+		}
+		u, err := url.Parse(returnTo)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "invalid mobile redirect uri")
+			return
+		}
+		q := u.Query()
+		q.Set("code", oneTimeCode)
+		u.RawQuery = q.Encode()
+		http.Redirect(w, r, u.String(), http.StatusFound)
+		return
+	}
+
 	token, err := s.tokens.IssueUserSession(user.ID.String(), userSessionTTL)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to issue session token")
 		return
 	}
 	s.setSessionCookie(w, token)
-
-	returnTo, ok := sanitizeReturnTo(tx.ReturnTo)
-	if !ok {
-		returnTo = "/"
-	}
 	http.Redirect(w, r, strings.TrimRight(s.cfg.FrontendURL, "/")+returnTo, http.StatusFound)
+}
+
+func (s *Server) handleMobileOAuthExchange(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Code string `json:"code"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	code := strings.TrimSpace(req.Code)
+	if code == "" {
+		writeError(w, http.StatusBadRequest, "missing code")
+		return
+	}
+	userID, err := s.store.ConsumeOAuthCode(r.Context(), hashOAuthCode(code))
+	if errors.Is(err, db.ErrNotFound) {
+		writeError(w, http.StatusUnauthorized, "invalid or expired code")
+		return
+	}
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	token, err := s.tokens.IssueUserSession(userID.String(), userSessionTTL)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to issue session token")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"access_token": token})
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {

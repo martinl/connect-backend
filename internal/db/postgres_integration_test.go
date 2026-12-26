@@ -155,6 +155,15 @@ func TestPostgresStoreLiveIntegration(t *testing.T) {
 	if got, err := st.GetUserByID(ctx, guest.ID); err != nil || got.TokenValidAfter == nil {
 		t.Fatalf("expected TokenValidAfter to be persisted, got %+v err=%v", got, err)
 	}
+	if err := st.CreateOAuthCode(ctx, "hash-1", u.ID, time.Now().UTC().Add(time.Minute)); err != nil {
+		t.Fatalf("CreateOAuthCode: %v", err)
+	}
+	if uid, err := st.ConsumeOAuthCode(ctx, "hash-1"); err != nil || uid != u.ID {
+		t.Fatalf("ConsumeOAuthCode: uid=%v err=%v", uid, err)
+	}
+	if _, err := st.ConsumeOAuthCode(ctx, "hash-1"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound on OAuth code replay, got %v", err)
+	}
 	if devs, err := st.ListUserDevices(ctx, guest.ID); err != nil || len(devs) != 1 {
 		t.Fatalf("ListUserDevices guest: len=%d err=%v", len(devs), err)
 	}
