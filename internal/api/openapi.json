@@ -1784,7 +1784,28 @@
             "schema": {
               "type": "string"
             },
-            "description": "Optional relative frontend path to redirect to after login (default /)"
+            "description": "Optional relative frontend path (default /) or allowlisted mobile redirect URI (e.g. connect://auth)"
+          },
+          {
+            "name": "code_challenge",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "PKCE S256 code_challenge (required when return_to is MOBILE_OAUTH_REDIRECT_URI)"
+          },
+          {
+            "name": "code_challenge_method",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "S256"
+              ]
+            },
+            "description": "PKCE method (must be S256 when return_to is MOBILE_OAUTH_REDIRECT_URI)"
           }
         ],
         "responses": {
@@ -3133,6 +3154,68 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/v2/auth/mobile/exchange": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Exchange mobile OAuth one-time code + PKCE verifier for user JWT",
+        "description": "Atomically consumes the single-use 60s code returned to MOBILE_OAUTH_REDIRECT_URI (connect://auth?code=...) and verifies the app-side PKCE code_verifier (S256).",
+        "security": [
+          {
+            "AuthPublic": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "code_verifier": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "code",
+                  "code_verifier"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "User session JWT",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "access_token": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "access_token"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing or malformed code/code_verifier"
+          },
+          "401": {
+            "description": "Invalid/expired code or code_verifier mismatch"
           }
         }
       }

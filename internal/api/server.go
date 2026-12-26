@@ -87,6 +87,7 @@ func (s *Server) Router() chi.Router {
 		pub.Post("/v2/pilotauth", s.handlePilotAuth)
 		pub.Get("/v2/auth/h/login", s.handleGitHubLogin)
 		pub.Get("/v2/auth/h/redirect", s.handleGitHubRedirect)
+		pub.Post("/v2/auth/mobile/exchange", s.handleMobileOAuthExchange)
 	})
 	r.Post("/auth/logout", s.handleLogout)
 

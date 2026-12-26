@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,13 +20,18 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/oauth2"
+	"golang.org/x/oauth2/github"
 	"golang.org/x/time/rate"
 
 	"github.com/martinl/connect-backend/internal/auth"
 	"github.com/martinl/connect-backend/internal/db"
 )
 
-const userSessionTTL = 90 * 24 * time.Hour
+const (
+	userSessionTTL = 90 * 24 * time.Hour
+	oauthCodeTTL   = 60 * time.Second
+)
 
 type ipLimiterEntry struct {
 	lim      *rate.Limiter
@@ -200,10 +206,11 @@ func (s *Server) handlePilotPair(w http.ResponseWriter, r *http.Request) {
 const oauthTxCookieName = "oauth_tx"
 
 type oauthTx struct {
-	State        string `json:"s"`
-	CodeVerifier string `json:"v"`
-	ReturnTo     string `json:"r"`
-	Exp          int64  `json:"e"`
+	State            string `json:"s"`
+	CodeVerifier     string `json:"v"`
+	ReturnTo         string `json:"r"`
+	AppCodeChallenge string `json:"c,omitempty"`
+	Exp              int64  `json:"e"`
 }
 
 func (s *Server) oauthTxKey() []byte {
@@ -270,6 +277,37 @@ func randomBase64URL(n int) (string, error) {
 	return base64.RawURLEncoding.EncodeToString(b), nil
 }
 
+func hashOAuthCode(raw string) string {
+	sum := sha256.Sum256([]byte(raw))
+	return hex.EncodeToString(sum[:])
+}
+
+func isValidPKCEToken(s string, allowTildeDot bool) bool {
+	if len(s) < 43 || len(s) > 128 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
+			continue
+		}
+		if allowTildeDot && (c == '.' || c == '~') {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func (s *Server) validateReturnTo(raw string) (target string, isMobile bool, ok bool) {
+	trimmed := strings.TrimSpace(raw)
+	if s.cfg != nil && s.cfg.MobileOAuthRedirectURI != "" && trimmed == s.cfg.MobileOAuthRedirectURI {
+		return s.cfg.MobileOAuthRedirectURI, true, true
+	}
+	path, ok := sanitizeReturnTo(trimmed)
+	return path, false, ok
+}
+
 func sanitizeReturnTo(raw string) (string, bool) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -311,34 +349,56 @@ func (s *Server) clearOAuthTxCookie(w http.ResponseWriter) {
 	})
 }
 
+func (s *Server) githubOAuthConfig() *oauth2.Config {
+	endpoint := github.Endpoint
+	if s.githubOAuthBase != "" {
+		base := strings.TrimRight(s.githubOAuthBase, "/")
+		endpoint = oauth2.Endpoint{
+			AuthURL:  base + "/login/oauth/authorize",
+			TokenURL: base + "/login/oauth/access_token",
+		}
+	}
+	return &oauth2.Config{
+		ClientID:     s.cfg.GitHubClientID,
+		ClientSecret: s.cfg.GitHubClientSecret,
+		RedirectURL:  strings.TrimRight(s.cfg.APIEndpoint, "/") + "/v2/auth/h/redirect",
+		Scopes:       []string{"read:user", "user:email"},
+		Endpoint:     endpoint,
+	}
+}
+
 func (s *Server) handleGitHubLogin(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.GitHubClientID == "" || s.cfg.GitHubClientSecret == "" {
 		writeError(w, http.StatusServiceUnavailable, "github oauth not configured")
 		return
 	}
-	returnTo, ok := sanitizeReturnTo(r.URL.Query().Get("return_to"))
+	returnTo, isMobile, ok := s.validateReturnTo(r.URL.Query().Get("return_to"))
 	if !ok {
 		writeError(w, http.StatusBadRequest, "invalid return_to path")
 		return
+	}
+	var appChallenge string
+	if isMobile {
+		appChallenge = strings.TrimSpace(r.URL.Query().Get("code_challenge"))
+		method := strings.TrimSpace(r.URL.Query().Get("code_challenge_method"))
+		if method != "S256" || !isValidPKCEToken(appChallenge, false) {
+			writeError(w, http.StatusBadRequest, "missing or invalid PKCE code_challenge (S256 required)")
+			return
+		}
 	}
 	state, err := randomBase64URL(32)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to initialize oauth state")
 		return
 	}
-	verifier, err := randomBase64URL(32)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to initialize pkce verifier")
-		return
-	}
-	sum := sha256.Sum256([]byte(verifier))
-	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
+	verifier := oauth2.GenerateVerifier()
 
 	sealed, err := s.sealOAuthTx(oauthTx{
-		State:        state,
-		CodeVerifier: verifier,
-		ReturnTo:     returnTo,
-		Exp:          time.Now().Add(10 * time.Minute).Unix(),
+		State:            state,
+		CodeVerifier:     verifier,
+		ReturnTo:         returnTo,
+		AppCodeChallenge: appChallenge,
+		Exp:              time.Now().Add(10 * time.Minute).Unix(),
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to seal oauth transaction")
@@ -355,19 +415,8 @@ func (s *Server) handleGitHubLogin(w http.ResponseWriter, r *http.Request) {
 		SameSite: http.SameSiteLaxMode,
 	})
 
-	oauthBase := s.githubOAuthBase
-	if oauthBase == "" {
-		oauthBase = "https://github.com"
-	}
-	q := url.Values{
-		"client_id":             {s.cfg.GitHubClientID},
-		"redirect_uri":          {strings.TrimRight(s.cfg.APIEndpoint, "/") + "/v2/auth/h/redirect"},
-		"scope":                 {"read:user user:email"},
-		"state":                 {state},
-		"code_challenge":        {challenge},
-		"code_challenge_method": {"S256"},
-	}
-	http.Redirect(w, r, strings.TrimRight(oauthBase, "/")+"/login/oauth/authorize?"+q.Encode(), http.StatusFound)
+	authURL := s.githubOAuthConfig().AuthCodeURL(state, oauth2.S256ChallengeOption(verifier))
+	http.Redirect(w, r, authURL, http.StatusFound)
 }
 
 func (s *Server) handleGitHubRedirect(w http.ResponseWriter, r *http.Request) {
@@ -415,18 +464,81 @@ func (s *Server) handleGitHubRedirect(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
+	returnTo, isMobile, ok := s.validateReturnTo(tx.ReturnTo)
+	if !ok {
+		returnTo = "/"
+		isMobile = false
+	}
+	if isMobile {
+		if !isValidPKCEToken(tx.AppCodeChallenge, false) {
+			writeError(w, http.StatusBadRequest, "missing mobile PKCE code_challenge")
+			return
+		}
+		oneTimeCode, err := randomBase64URL(32)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to issue exchange code")
+			return
+		}
+		if err := s.store.CreateOAuthCode(r.Context(), hashOAuthCode(oneTimeCode), user.ID, tx.AppCodeChallenge, time.Now().UTC().Add(oauthCodeTTL)); err != nil {
+			writeStoreError(w, err)
+			return
+		}
+		u, err := url.Parse(returnTo)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "invalid mobile redirect uri")
+			return
+		}
+		q := u.Query()
+		q.Set("code", oneTimeCode)
+		u.RawQuery = q.Encode()
+		http.Redirect(w, r, u.String(), http.StatusFound)
+		return
+	}
+
 	token, err := s.tokens.IssueUserSession(user.ID.String(), userSessionTTL)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to issue session token")
 		return
 	}
 	s.setSessionCookie(w, token)
-
-	returnTo, ok := sanitizeReturnTo(tx.ReturnTo)
-	if !ok {
-		returnTo = "/"
-	}
 	http.Redirect(w, r, strings.TrimRight(s.cfg.FrontendURL, "/")+returnTo, http.StatusFound)
+}
+
+func (s *Server) handleMobileOAuthExchange(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Code         string `json:"code"`
+		CodeVerifier string `json:"code_verifier"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	code := strings.TrimSpace(req.Code)
+	verifier := strings.TrimSpace(req.CodeVerifier)
+	if code == "" || !isValidPKCEToken(verifier, true) {
+		writeError(w, http.StatusBadRequest, "missing or invalid code or code_verifier")
+		return
+	}
+	userID, expectedChallenge, err := s.store.ConsumeOAuthCode(r.Context(), hashOAuthCode(code))
+	if errors.Is(err, db.ErrNotFound) {
+		writeError(w, http.StatusUnauthorized, "invalid or expired code")
+		return
+	}
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	sum := sha256.Sum256([]byte(verifier))
+	gotChallenge := base64.RawURLEncoding.EncodeToString(sum[:])
+	if expectedChallenge == "" || subtle.ConstantTimeCompare([]byte(expectedChallenge), []byte(gotChallenge)) != 1 {
+		writeError(w, http.StatusUnauthorized, "invalid code_verifier")
+		return
+	}
+	token, err := s.tokens.IssueUserSession(userID.String(), userSessionTTL)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to issue session token")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"access_token": token})
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
@@ -456,56 +568,32 @@ type githubUserInfo struct {
 }
 
 func (s *Server) exchangeGitHubCodeWithVerifier(ctx context.Context, code, codeVerifier string) (*githubUserInfo, error) {
-	client := s.oauthClient
-	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Second}
+	httpClient := s.oauthClient
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: 10 * time.Second}
 	}
-	oauthBase := s.githubOAuthBase
-	if oauthBase == "" {
-		oauthBase = "https://github.com"
+	ctx = context.WithValue(ctx, oauth2.HTTPClient, httpClient)
+
+	oauthCfg := s.githubOAuthConfig()
+	var opts []oauth2.AuthCodeOption
+	if codeVerifier != "" {
+		opts = append(opts, oauth2.VerifierOption(codeVerifier))
 	}
+	tok, err := oauthCfg.Exchange(ctx, code, opts...)
+	if err != nil {
+		return nil, err
+	}
+
 	apiBase := s.githubAPIBase
 	if apiBase == "" {
 		apiBase = "https://api.github.com"
 	}
-
-	form := url.Values{
-		"client_id":     {s.cfg.GitHubClientID},
-		"client_secret": {s.cfg.GitHubClientSecret},
-		"code":          {code},
-	}
-	if codeVerifier != "" {
-		form.Set("code_verifier", codeVerifier)
-		form.Set("redirect_uri", strings.TrimRight(s.cfg.APIEndpoint, "/")+"/v2/auth/h/redirect")
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(oauthBase, "/")+"/login/oauth/access_token", strings.NewReader(form.Encode()))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Accept", "application/json")
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("token endpoint returned %d", resp.StatusCode)
-	}
-	var tok struct {
-		AccessToken string `json:"access_token"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&tok); err != nil || tok.AccessToken == "" {
-		return nil, errors.New("invalid github token response")
-	}
-
 	userReq, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(apiBase, "/")+"/user", nil)
 	if err != nil {
 		return nil, err
 	}
-	userReq.Header.Set("Authorization", "Bearer "+tok.AccessToken)
 	userReq.Header.Set("Accept", "application/vnd.github+json")
-	userResp, err := client.Do(userReq)
+	userResp, err := oauthCfg.Client(ctx, tok).Do(userReq)
 	if err != nil {
 		return nil, err
 	}

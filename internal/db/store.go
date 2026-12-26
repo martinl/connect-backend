@@ -86,4 +86,8 @@ type Store interface {
 
 	// Admin stats
 	GetSystemStats(ctx context.Context) (*SystemStats, error)
+
+	// Single-use mobile OAuth exchange codes (with app-side PKCE code_challenge)
+	CreateOAuthCode(ctx context.Context, codeHash string, userID uuid.UUID, codeChallenge string, expiresAt time.Time) error
+	ConsumeOAuthCode(ctx context.Context, codeHash string) (uuid.UUID, string, error)
 }

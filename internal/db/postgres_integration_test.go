@@ -43,7 +43,7 @@ func openIsolatedTestDB(t *testing.T) (*pgxpool.Pool, *PostgresStore) {
 		t.Fatalf("parse TEST_DATABASE_URL: %v", err)
 	}
 	q := u.Query()
-	q.Set("search_path", schema+",public")
+	q.Set("search_path", schema)
 	u.RawQuery = q.Encode()
 
 	pool, err := Connect(ctx, u.String())
@@ -154,6 +154,15 @@ func TestPostgresStoreLiveIntegration(t *testing.T) {
 	}
 	if got, err := st.GetUserByID(ctx, guest.ID); err != nil || got.TokenValidAfter == nil {
 		t.Fatalf("expected TokenValidAfter to be persisted, got %+v err=%v", got, err)
+	}
+	if err := st.CreateOAuthCode(ctx, "hash-1", u.ID, "challenge-1", time.Now().UTC().Add(time.Minute)); err != nil {
+		t.Fatalf("CreateOAuthCode: %v", err)
+	}
+	if uid, ch, err := st.ConsumeOAuthCode(ctx, "hash-1"); err != nil || uid != u.ID || ch != "challenge-1" {
+		t.Fatalf("ConsumeOAuthCode: uid=%v ch=%q err=%v", uid, ch, err)
+	}
+	if _, _, err := st.ConsumeOAuthCode(ctx, "hash-1"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound on OAuth code replay, got %v", err)
 	}
 	if devs, err := st.ListUserDevices(ctx, guest.ID); err != nil || len(devs) != 1 {
 		t.Fatalf("ListUserDevices guest: len=%d err=%v", len(devs), err)
