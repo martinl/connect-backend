@@ -20,6 +20,8 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/oauth2"
+	"golang.org/x/oauth2/github"
 	"golang.org/x/time/rate"
 
 	"github.com/martinl/connect-backend/internal/auth"
@@ -347,6 +349,24 @@ func (s *Server) clearOAuthTxCookie(w http.ResponseWriter) {
 	})
 }
 
+func (s *Server) githubOAuthConfig() *oauth2.Config {
+	endpoint := github.Endpoint
+	if s.githubOAuthBase != "" {
+		base := strings.TrimRight(s.githubOAuthBase, "/")
+		endpoint = oauth2.Endpoint{
+			AuthURL:  base + "/login/oauth/authorize",
+			TokenURL: base + "/login/oauth/access_token",
+		}
+	}
+	return &oauth2.Config{
+		ClientID:     s.cfg.GitHubClientID,
+		ClientSecret: s.cfg.GitHubClientSecret,
+		RedirectURL:  strings.TrimRight(s.cfg.APIEndpoint, "/") + "/v2/auth/h/redirect",
+		Scopes:       []string{"read:user", "user:email"},
+		Endpoint:     endpoint,
+	}
+}
+
 func (s *Server) handleGitHubLogin(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.GitHubClientID == "" || s.cfg.GitHubClientSecret == "" {
 		writeError(w, http.StatusServiceUnavailable, "github oauth not configured")
@@ -371,13 +391,7 @@ func (s *Server) handleGitHubLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to initialize oauth state")
 		return
 	}
-	verifier, err := randomBase64URL(32)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to initialize pkce verifier")
-		return
-	}
-	sum := sha256.Sum256([]byte(verifier))
-	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
+	verifier := oauth2.GenerateVerifier()
 
 	sealed, err := s.sealOAuthTx(oauthTx{
 		State:            state,
@@ -401,19 +415,8 @@ func (s *Server) handleGitHubLogin(w http.ResponseWriter, r *http.Request) {
 		SameSite: http.SameSiteLaxMode,
 	})
 
-	oauthBase := s.githubOAuthBase
-	if oauthBase == "" {
-		oauthBase = "https://github.com"
-	}
-	q := url.Values{
-		"client_id":             {s.cfg.GitHubClientID},
-		"redirect_uri":          {strings.TrimRight(s.cfg.APIEndpoint, "/") + "/v2/auth/h/redirect"},
-		"scope":                 {"read:user user:email"},
-		"state":                 {state},
-		"code_challenge":        {challenge},
-		"code_challenge_method": {"S256"},
-	}
-	http.Redirect(w, r, strings.TrimRight(oauthBase, "/")+"/login/oauth/authorize?"+q.Encode(), http.StatusFound)
+	authURL := s.githubOAuthConfig().AuthCodeURL(state, oauth2.S256ChallengeOption(verifier))
+	http.Redirect(w, r, authURL, http.StatusFound)
 }
 
 func (s *Server) handleGitHubRedirect(w http.ResponseWriter, r *http.Request) {
@@ -565,56 +568,32 @@ type githubUserInfo struct {
 }
 
 func (s *Server) exchangeGitHubCodeWithVerifier(ctx context.Context, code, codeVerifier string) (*githubUserInfo, error) {
-	client := s.oauthClient
-	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Second}
+	httpClient := s.oauthClient
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: 10 * time.Second}
 	}
-	oauthBase := s.githubOAuthBase
-	if oauthBase == "" {
-		oauthBase = "https://github.com"
+	ctx = context.WithValue(ctx, oauth2.HTTPClient, httpClient)
+
+	oauthCfg := s.githubOAuthConfig()
+	var opts []oauth2.AuthCodeOption
+	if codeVerifier != "" {
+		opts = append(opts, oauth2.VerifierOption(codeVerifier))
 	}
+	tok, err := oauthCfg.Exchange(ctx, code, opts...)
+	if err != nil {
+		return nil, err
+	}
+
 	apiBase := s.githubAPIBase
 	if apiBase == "" {
 		apiBase = "https://api.github.com"
 	}
-
-	form := url.Values{
-		"client_id":     {s.cfg.GitHubClientID},
-		"client_secret": {s.cfg.GitHubClientSecret},
-		"code":          {code},
-	}
-	if codeVerifier != "" {
-		form.Set("code_verifier", codeVerifier)
-		form.Set("redirect_uri", strings.TrimRight(s.cfg.APIEndpoint, "/")+"/v2/auth/h/redirect")
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(oauthBase, "/")+"/login/oauth/access_token", strings.NewReader(form.Encode()))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Accept", "application/json")
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("token endpoint returned %d", resp.StatusCode)
-	}
-	var tok struct {
-		AccessToken string `json:"access_token"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&tok); err != nil || tok.AccessToken == "" {
-		return nil, errors.New("invalid github token response")
-	}
-
 	userReq, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(apiBase, "/")+"/user", nil)
 	if err != nil {
 		return nil, err
 	}
-	userReq.Header.Set("Authorization", "Bearer "+tok.AccessToken)
 	userReq.Header.Set("Accept", "application/vnd.github+json")
-	userResp, err := client.Do(userReq)
+	userResp, err := oauthCfg.Client(ctx, tok).Do(userReq)
 	if err != nil {
 		return nil, err
 	}
