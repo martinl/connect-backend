@@ -7,6 +7,8 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/pem"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -125,5 +127,32 @@ func TestGenerateTURNCredentials(t *testing.T) {
 	u, c := GenerateTURNCredentials("secret", "user-1", time.Hour)
 	if u == "" || c == "" {
 		t.Fatal("expected non-empty TURN username and credential")
+	}
+}
+
+func TestExtractTokenPrecedence(t *testing.T) {
+	p := NewPolicy(nil, nil, "jwt")
+
+	// Explicit Authorization header overrides stale cookie.
+	req := httptest.NewRequest(http.MethodGet, "/v1/me", nil)
+	req.AddCookie(&http.Cookie{Name: "jwt", Value: "stale-cookie"})
+	req.Header.Set("Authorization", "Bearer header-tok")
+	if got := p.extractToken(req); got != "header-tok" {
+		t.Fatalf("got %q, want header-tok", got)
+	}
+
+	// "JWT null" falls back to cookie cleanly.
+	reqNull := httptest.NewRequest(http.MethodGet, "/v1/me", nil)
+	reqNull.AddCookie(&http.Cookie{Name: "jwt", Value: "cookie-tok"})
+	reqNull.Header.Set("Authorization", "JWT null")
+	if got := p.extractToken(reqNull); got != "cookie-tok" {
+		t.Fatalf("got %q, want cookie-tok", got)
+	}
+
+	// Pasting "JWT <tok>" into a Bearer field still extracts <tok>.
+	reqDouble := httptest.NewRequest(http.MethodGet, "/v1/me", nil)
+	reqDouble.Header.Set("Authorization", "Bearer JWT pasted-tok")
+	if got := p.extractToken(reqDouble); got != "pasted-tok" {
+		t.Fatalf("got %q, want pasted-tok", got)
 	}
 }
