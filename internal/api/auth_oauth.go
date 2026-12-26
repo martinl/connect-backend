@@ -324,6 +324,7 @@ func sanitizeReturnTo(raw string) (string, bool) {
 }
 
 func (s *Server) setSessionCookie(w http.ResponseWriter, token string) {
+	// #nosec G124 -- Secure is dynamically enabled whenever API_ENDPOINT is https://
 	http.SetCookie(w, &http.Cookie{
 		Name:     s.cfg.CookieName,
 		Value:    token,
@@ -337,6 +338,7 @@ func (s *Server) setSessionCookie(w http.ResponseWriter, token string) {
 }
 
 func (s *Server) clearOAuthTxCookie(w http.ResponseWriter) {
+	// #nosec G124 -- Secure is dynamically enabled whenever API_ENDPOINT is https://
 	http.SetCookie(w, &http.Cookie{
 		Name:     oauthTxCookieName,
 		Value:    "",
@@ -405,6 +407,7 @@ func (s *Server) handleGitHubLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// #nosec G124 -- Secure is dynamically enabled whenever API_ENDPOINT is https://
 	http.SetCookie(w, &http.Cookie{
 		Name:     oauthTxCookieName,
 		Value:    sealed,
@@ -547,6 +550,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 			s.log.Warn("failed to revoke user tokens on logout", "user_id", pr.User.ID, "err", err)
 		}
 	}
+	// #nosec G124 -- Secure is dynamically enabled whenever API_ENDPOINT is https://
 	http.SetCookie(w, &http.Cookie{
 		Name:     s.cfg.CookieName,
 		Value:    "",

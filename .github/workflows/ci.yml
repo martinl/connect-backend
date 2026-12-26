@@ -154,9 +154,26 @@ jobs:
         with:
           check-latest: true
 
+  gosec:
+    name: Static Security Scan (gosec)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.27"
+          cache: true
+      - name: Run gosec
+        run: go run github.com/securego/gosec/v2/cmd/gosec@v2.31.0 -exclude-dir=internal/cereal ./...
+
   build-and-push:
     name: Build, Scan & Push Image
-    needs: [lint, test, govulncheck]
+    needs: [lint, test, govulncheck, gosec]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:

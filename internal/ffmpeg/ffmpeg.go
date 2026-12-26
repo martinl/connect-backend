@@ -105,6 +105,7 @@ func runEncode(parentCtx context.Context, inputPath, outputPath string, inputFPS
 	}
 	args = append(args, "-movflags", "+faststart", outputPath)
 
+	// #nosec G204,G702 -- fixed ffmpeg args and server-created temp paths
 	cmd := exec.CommandContext(ctx, "ffmpeg", args...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -119,6 +120,7 @@ func ProbeDuration(parentCtx context.Context, inputPath string) (float32, error)
 	ctx, cancel := context.WithTimeout(parentCtx, probeTimeout)
 	defer cancel()
 
+	// #nosec G204 -- fixed ffprobe args and server-created temp path
 	cmd := exec.CommandContext(ctx, "ffprobe",
 		"-v", "error",
 		"-show_entries", "format=duration",

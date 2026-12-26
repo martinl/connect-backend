@@ -325,6 +325,7 @@ func (w *Worker) probeQCam(ctx context.Context, p SegmentJobPayload) error {
 	}
 
 	head := make([]byte, 4096)
+	// #nosec G304 -- server-created temp file path
 	f, err := os.Open(tmpPath)
 	if err == nil {
 		readN, _ := f.Read(head)
