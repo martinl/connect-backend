@@ -24,7 +24,7 @@ Contract compatibility is verified by:
 - **Access logging**: Logs `r.URL.Path` only — query strings (`?sig=`, `?code=`, `?register_token=`) are never logged.
 - **Error format**: JSON `{"error": "<message>"}` with `Cache-Control: no-store`.
 - **Rate limits**:
-  - Public auth group (`/v2/pilotauth`, `/v2/auth/h/login`, `/v2/auth/h/redirect`): `1 req/s` sustained, burst `20` per IP (uses `TRUSTED_PROXY_HEADER`, e.g. `CF-Connecting-IP`, when configured and valid; otherwise `RemoteAddr`).
+  - Public auth group (`/v2/pilotauth`, `/v2/auth/h/login`, `/v2/auth/h/redirect`, `/v2/auth/mobile/exchange`): `1 req/s` sustained, burst `20` per IP (uses `TRUSTED_PROXY_HEADER`, e.g. `CF-Connecting-IP`, when configured and valid; otherwise `RemoteAddr`).
   - Opt-in `/maps/*`: `200/day` per user and `100/min` global.
 
 ---
@@ -79,8 +79,9 @@ Contract compatibility is verified by:
 | `GET` | `/healthz` | `Public` | — | `200` `{"status":"ok"}` |
 | `GET` | `/readyz` | `Public` | — | `200` `{"status":"ok"}` or `503` on DB failure |
 | `POST` | `/v2/pilotauth` | `Public` (IP RL) | Query params or JSON body: `imei`, `imei2`, `serial`, `public_key`, `register_token` (signed with `register=true`) | `200` `{"dongle_id":"...","access_token":""}`; `403` if `REGISTRATION_ENABLED=false`; `401` on invalid token |
-| `GET` | `/v2/auth/h/login` | `Public` (IP RL) | Query: `return_to`? (safe relative path, default `/`) | Generates CSPRNG `state` + PKCE `S256` verifier sealed in AES-GCM `HttpOnly` cookie `oauth_tx`, redirects (`302`) to GitHub OAuth |
-| `GET` | `/v2/auth/h/redirect` | `Public` (IP RL) | Query: `code`, `state`; Cookie: `oauth_tx` | Verifies `state` against `oauth_tx`, exchanges `code` + `code_verifier` with GitHub, sets `HttpOnly` session cookie (`COOKIE_NAME`), and `302` redirects to `FRONTEND_URL + return_to` |
+| `GET` | `/v2/auth/h/login` | `Public` (IP RL) | Query: `return_to`? (safe relative path, default `/`, or `MOBILE_OAUTH_REDIRECT_URI` e.g. `connect://auth` with `code_challenge` & `code_challenge_method=S256`) | Generates CSPRNG `state` + PKCE `S256` verifier sealed in AES-GCM `HttpOnly` cookie `oauth_tx`, redirects (`302`) to GitHub OAuth |
+| `GET` | `/v2/auth/h/redirect` | `Public` (IP RL) | Query: `code`, `state`; Cookie: `oauth_tx` | Verifies `state` against `oauth_tx`, exchanges `code` + `code_verifier` with GitHub; for web sets `HttpOnly` session cookie and redirects to `FRONTEND_URL + return_to`; for mobile redirects to `connect://auth?code=<60s_one_time_code>` |
+| `POST` | `/v2/auth/mobile/exchange` | `Public` (IP RL) | JSON: `{"code":"...","code_verifier":"..."}` | Atomically consumes the single-use 60s mobile OAuth code, verifies app-side PKCE `code_verifier` (`S256`), and returns `200` `{"access_token":"<jwt>"}` |
 | `POST` | `/auth/logout` | `Public` | — | Revokes unscoped user session JWTs server-side via `users.token_valid_after`, clears session cookie, returns `204 No Content` |
 
 ---

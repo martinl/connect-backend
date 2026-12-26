@@ -892,3 +892,30 @@ func scanSegments(rows pgx.Rows) ([]Segment, error) {
 	}
 	return out, rows.Err()
 }
+
+func (s *PostgresStore) CreateOAuthCode(ctx context.Context, codeHash string, userID uuid.UUID, codeChallenge string, expiresAt time.Time) error {
+	_, _ = s.pool.Exec(ctx, `DELETE FROM oauth_codes WHERE expires_at <= NOW()`)
+	_, err := s.pool.Exec(ctx,
+		`INSERT INTO oauth_codes (code_hash, user_id, code_challenge, expires_at) VALUES ($1, $2, $3, $4)`,
+		codeHash, userID, codeChallenge, expiresAt,
+	)
+	return err
+}
+
+func (s *PostgresStore) ConsumeOAuthCode(ctx context.Context, codeHash string) (uuid.UUID, string, error) {
+	var (
+		userID        uuid.UUID
+		codeChallenge string
+	)
+	err := s.pool.QueryRow(ctx,
+		`DELETE FROM oauth_codes WHERE code_hash = $1 AND expires_at > NOW() RETURNING user_id, code_challenge`,
+		codeHash,
+	).Scan(&userID, &codeChallenge)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return uuid.Nil, "", ErrNotFound
+		}
+		return uuid.Nil, "", err
+	}
+	return userID, codeChallenge, nil
+}

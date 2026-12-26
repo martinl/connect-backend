@@ -300,6 +300,11 @@ func TestAuthZMatrix(t *testing.T) {
 			anon: 503, guest: 503, viewer: 503, otherDev: 503, owner: 503, admin: 503, mediaTok: 503,
 		},
 		{
+			name: "public /v2/auth/mobile/exchange (invalid code)", method: "POST", path: "/v2/auth/mobile/exchange",
+			body: `{"code":"invalid","code_verifier":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`,
+			anon: 401, guest: 401, viewer: 401, otherDev: 401, owner: 401, admin: 401, mediaTok: 401,
+		},
+		{
 			name: "user session /v1/me", method: "GET", path: "/v1/me",
 			anon: 401, guest: 200, viewer: 200, otherDev: 401, owner: 200, admin: 200, mediaTok: 401,
 		},

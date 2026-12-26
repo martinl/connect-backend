@@ -285,3 +285,135 @@ func TestDownloadDerivedBootlog(t *testing.T) {
 		t.Fatalf("expected 400 for non-.unlog derived bootlog, got %d", bad.Code)
 	}
 }
+
+func TestGitHubMobileOAuthFlow(t *testing.T) {
+	env := setupTestEnv(t)
+	env.srv.cfg.GitHubClientID = "gh-client-1"
+	env.srv.cfg.GitHubClientSecret = "gh-secret-1"
+	env.srv.cfg.APIEndpoint = "https://api.example.com"
+	env.srv.cfg.FrontendURL = "https://connect.example.com"
+	env.srv.cfg.MobileOAuthRedirectURI = "connect://auth"
+
+	env.srv.oauthClient = &http.Client{
+		Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+			switch r.URL.Path {
+			case "/login/oauth/access_token":
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"access_token":"gho_mobile_tok"}`)),
+				}, nil
+			case "/user":
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"id":5150,"login":"bob","email":"bob@example.com"}`)),
+				}, nil
+			default:
+				return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader(""))}, nil
+			}
+		}),
+	}
+
+	appVerifier := "app-pkce-verifier-0123456789abcdef0123456789abcdef"
+	appSum := sha256.Sum256([]byte(appVerifier))
+	appChallenge := base64.RawURLEncoding.EncodeToString(appSum[:])
+
+	// Non-allowlisted custom scheme and missing PKCE challenge must be rejected.
+	if bad := env.do(http.MethodGet, "/v2/auth/h/login?return_to="+url.QueryEscape("evil://auth"), "", ""); bad.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for non-allowlisted scheme, got %d", bad.Code)
+	}
+	if noPKCE := env.do(http.MethodGet, "/v2/auth/h/login?return_to="+url.QueryEscape("connect://auth"), "", ""); noPKCE.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when mobile login omits code_challenge, got %d", noPKCE.Code)
+	}
+
+	// Allowlisted mobile return_to + S256 code_challenge starts OAuth flow.
+	loginPath := "/v2/auth/h/login?return_to=" + url.QueryEscape("connect://auth") +
+		"&code_challenge=" + url.QueryEscape(appChallenge) + "&code_challenge_method=S256"
+	loginRec := env.do(http.MethodGet, loginPath, "", "")
+	if loginRec.Code != http.StatusFound {
+		t.Fatalf("GET %s = %d, want 302 (%s)", loginPath, loginRec.Code, loginRec.Body.String())
+	}
+	ghLoc, err := url.Parse(loginRec.Header().Get("Location"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := ghLoc.Query().Get("state")
+	var txCookie *http.Cookie
+	for _, c := range loginRec.Result().Cookies() {
+		if c.Name == oauthTxCookieName {
+			txCookie = c
+		}
+	}
+
+	// Callback redirects to connect://auth?code=<one_time_code> without setting a session cookie.
+	cbReq := httptest.NewRequest(http.MethodGet, "/v2/auth/h/redirect?code=gh_mobile_code&state="+url.QueryEscape(state), nil)
+	cbReq.AddCookie(txCookie)
+	cbRec := httptest.NewRecorder()
+	env.router.ServeHTTP(cbRec, cbReq)
+	if cbRec.Code != http.StatusFound {
+		t.Fatalf("GET /v2/auth/h/redirect mobile = %d, want 302 (%s)", cbRec.Code, cbRec.Body.String())
+	}
+	mobLoc, err := url.Parse(cbRec.Header().Get("Location"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mobLoc.Scheme != "connect" || mobLoc.Host != "auth" {
+		t.Fatalf("unexpected mobile redirect: %s", mobLoc.String())
+	}
+	oneTimeCode := mobLoc.Query().Get("code")
+	if oneTimeCode == "" {
+		t.Fatalf("expected one-time code in mobile redirect: %s", mobLoc.String())
+	}
+	for _, c := range cbRec.Result().Cookies() {
+		if c.Name == env.srv.cfg.CookieName && c.Value != "" {
+			t.Fatalf("mobile redirect should not set session cookie")
+		}
+	}
+
+	// Wrong code_verifier consumes the code and fails with 401.
+	badVerifier := env.do(http.MethodPost, "/v2/auth/mobile/exchange", "", `{"code":"`+oneTimeCode+`","code_verifier":"wrong-pkce-verifier-0123456789abcdef0123456789abcdef"}`)
+	if badVerifier.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on wrong code_verifier, got %d (%s)", badVerifier.Code, badVerifier.Body.String())
+	}
+
+	// Fresh callback for valid exchange.
+	loginRec2 := env.do(http.MethodGet, loginPath, "", "")
+	ghLoc2, _ := url.Parse(loginRec2.Header().Get("Location"))
+	var txCookie2 *http.Cookie
+	for _, c := range loginRec2.Result().Cookies() {
+		if c.Name == oauthTxCookieName {
+			txCookie2 = c
+		}
+	}
+	cbReq2 := httptest.NewRequest(http.MethodGet, "/v2/auth/h/redirect?code=gh_mobile_code_2&state="+url.QueryEscape(ghLoc2.Query().Get("state")), nil)
+	cbReq2.AddCookie(txCookie2)
+	cbRec2 := httptest.NewRecorder()
+	env.router.ServeHTTP(cbRec2, cbReq2)
+	mobLoc2, _ := url.Parse(cbRec2.Header().Get("Location"))
+	oneTimeCode2 := mobLoc2.Query().Get("code")
+
+	// Exchange one-time code + matching code_verifier for JWT.
+	exRec := env.do(http.MethodPost, "/v2/auth/mobile/exchange", "", `{"code":"`+oneTimeCode2+`","code_verifier":"`+appVerifier+`"}`)
+	if exRec.Code != http.StatusOK {
+		t.Fatalf("POST /v2/auth/mobile/exchange = %d, want 200 (%s)", exRec.Code, exRec.Body.String())
+	}
+	var exBody struct {
+		AccessToken string `json:"access_token"`
+	}
+	if err := json.Unmarshal(exRec.Body.Bytes(), &exBody); err != nil || exBody.AccessToken == "" {
+		t.Fatalf("invalid exchange response: %s", exRec.Body.String())
+	}
+
+	// Replaying the same code must fail with 401.
+	replay := env.do(http.MethodPost, "/v2/auth/mobile/exchange", "", `{"code":"`+oneTimeCode2+`","code_verifier":"`+appVerifier+`"}`)
+	if replay.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on code replay, got %d", replay.Code)
+	}
+
+	// Exchanged JWT authenticates /v1/me.
+	me := env.do(http.MethodGet, "/v1/me", exBody.AccessToken, "")
+	if me.Code != http.StatusOK || !strings.Contains(me.Body.String(), `"bob"`) {
+		t.Fatalf("GET /v1/me with mobile token = %d body=%s", me.Code, me.Body.String())
+	}
+}
