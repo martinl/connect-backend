@@ -11,7 +11,7 @@
   },
   "servers": [
     {
-      "url": "/",
+      "url": "https://api.example.com",
       "description": "Current server"
     }
   ],
@@ -22,7 +22,7 @@
     },
     {
       "name": "authentication",
-      "description": "### Public access\nSome endpoints do not require authentication, or provide access to resources which may be marked as public. These\nare listed with the `AuthPublic` security scheme.\n\n### User auth\nAuthenticated resources require a JWT in the `Authorization` header and are listed with the `AuthUser` security scheme.\nOpen `/jwt` on your Connect frontend to sign in via GitHub OAuth and copy a 24h JWT (or call `GET /v1/me/jwt` with an existing session). Include a header formatted like the following in your requests:\n```\ncurl -H 'Authorization: JWT {{token}}' /v1/me\n```\n\n### Device auth\nSome resources are only accessible to openpilot devices. These endpoints are listed with the `AuthDevice` security\nscheme. A device running openpilot may authenticate using the `/v2/pilotauth` endpoint.\n"
+      "description": "### Public access\nSome endpoints do not require authentication, or provide access to resources which may be marked as public. These\nare listed with the `AuthPublic` security scheme.\n\n### User auth\nAuthenticated resources require a JWT in the `Authorization` header and are listed with the `AuthUser` security scheme.\nOpen https://connect.example.com/jwt to sign in via GitHub OAuth and copy a 24h JWT (or call `GET /v1/me/jwt` with an existing session). Include a header formatted like the following in your requests:\n```\ncurl -H 'Authorization: JWT {{token}}' https://api.example.com/v1/me\n```\n\n### Device auth\nSome resources are only accessible to openpilot devices. These endpoints are listed with the `AuthDevice` security\nscheme. A device running openpilot may authenticate using the `/v2/pilotauth` endpoint.\n"
     },
     {
       "name": "account",
@@ -2849,7 +2849,7 @@
     "securitySchemes": {
       "AuthUser": {
         "summary": "Authenticated User",
-        "description": "Open /jwt on your Connect frontend to sign in via GitHub OAuth and copy a 24h JWT (or call GET /v1/me/jwt with an existing session). Pass it in the Authorization header (JWT <token> or Bearer <token>).",
+        "description": "Open https://connect.example.com/jwt to sign in via GitHub OAuth and copy a 24h JWT (or call GET /v1/me/jwt with an existing session). Pass it in the Authorization header (JWT <token> or Bearer <token>).",
         "type": "http",
         "scheme": "bearer",
         "bearerFormat": "JWT"
