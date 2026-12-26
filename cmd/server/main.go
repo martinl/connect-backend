@@ -67,6 +67,26 @@ func main() {
 	go athena.RunPingLoop(ctx)
 	worker := ingest.NewWorker(store, objects, log)
 	go worker.Run(ctx)
+	go func() {
+		refresh := func() {
+			qCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			if stats, err := store.GetSystemStats(qCtx); err == nil {
+				metrics.SetStorageBytes(stats.TotalStorage)
+			}
+		}
+		refresh()
+		ticker := time.NewTicker(60 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				refresh()
+			}
+		}
+	}()
 
 	httpServer := &http.Server{
 		Addr:              fmt.Sprintf(":%d", cfg.Port),

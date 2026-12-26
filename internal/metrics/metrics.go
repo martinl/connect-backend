@@ -49,6 +49,10 @@ var (
 		Name: "upload_bytes_total",
 		Help: "Total bytes received from devices and streamed to object storage.",
 	})
+	storageBytes = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "connect_storage_bytes",
+		Help: "Total logical object storage bytes tracked across all devices.",
+	})
 
 	ingestJobs = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "ingest_jobs_total",
@@ -66,7 +70,7 @@ func init() {
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 		httpInFlight, httpRequests, httpDuration,
-		athenaDevices, activeUploads, uploadBytes,
+		athenaDevices, activeUploads, uploadBytes, storageBytes,
 		ingestJobs, ingestDuration,
 	)
 }
@@ -109,6 +113,9 @@ func HTTPMiddleware(next http.Handler) http.Handler {
 
 // SetAthenaDevices sets the number of live Athena WebSocket connections on this replica.
 func SetAthenaDevices(n int) { athenaDevices.Set(float64(n)) }
+
+// SetStorageBytes sets the total logical object storage bytes tracked in Postgres.
+func SetStorageBytes(n int64) { storageBytes.Set(float64(n)) }
 
 // UploadStarted marks a streaming upload as active; call the returned func with
 // the number of bytes received when it finishes.
