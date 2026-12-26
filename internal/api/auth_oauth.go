@@ -2,9 +2,16 @@ package api
 
 import (
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -190,19 +197,236 @@ func (s *Server) handlePilotPair(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+const oauthTxCookieName = "oauth_tx"
+
+type oauthTx struct {
+	State        string `json:"s"`
+	CodeVerifier string `json:"v"`
+	ReturnTo     string `json:"r"`
+	Exp          int64  `json:"e"`
+}
+
+func (s *Server) oauthTxKey() []byte {
+	sum := sha256.Sum256([]byte("oauth-tx:" + s.cfg.ServerSecret))
+	return sum[:]
+}
+
+func (s *Server) sealOAuthTx(tx oauthTx) (string, error) {
+	plain, err := json.Marshal(tx)
+	if err != nil {
+		return "", err
+	}
+	block, err := aes.NewCipher(s.oauthTxKey())
+	if err != nil {
+		return "", err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return "", err
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
+		return "", err
+	}
+	sealed := gcm.Seal(nonce, nonce, plain, nil)
+	return base64.RawURLEncoding.EncodeToString(sealed), nil
+}
+
+func (s *Server) openOAuthTx(raw string) (*oauthTx, error) {
+	data, err := base64.RawURLEncoding.DecodeString(raw)
+	if err != nil {
+		return nil, err
+	}
+	block, err := aes.NewCipher(s.oauthTxKey())
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	if len(data) < gcm.NonceSize() {
+		return nil, errors.New("ciphertext too short")
+	}
+	plain, err := gcm.Open(nil, data[:gcm.NonceSize()], data[gcm.NonceSize():], nil)
+	if err != nil {
+		return nil, err
+	}
+	var tx oauthTx
+	if err := json.Unmarshal(plain, &tx); err != nil {
+		return nil, err
+	}
+	if tx.State == "" || tx.CodeVerifier == "" || time.Now().Unix() > tx.Exp {
+		return nil, errors.New("oauth transaction expired")
+	}
+	return &tx, nil
+}
+
+func randomBase64URL(n int) (string, error) {
+	b := make([]byte, n)
+	if _, err := io.ReadFull(rand.Reader, b); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(b), nil
+}
+
+func sanitizeReturnTo(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "/", true
+	}
+	if !strings.HasPrefix(trimmed, "/") || strings.HasPrefix(trimmed, "//") || strings.ContainsAny(trimmed, "\\\r\n") {
+		return "", false
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Scheme != "" || parsed.Host != "" || !strings.HasPrefix(parsed.Path, "/") || strings.HasPrefix(parsed.Path, "//") {
+		return "", false
+	}
+	return trimmed, true
+}
+
+func (s *Server) setSessionCookie(w http.ResponseWriter, token string) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     s.cfg.CookieName,
+		Value:    token,
+		Domain:   s.cfg.CookieDomain,
+		Path:     "/",
+		MaxAge:   int(userSessionTTL.Seconds()),
+		HttpOnly: true,
+		Secure:   strings.HasPrefix(s.cfg.APIEndpoint, "https://"),
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+func (s *Server) clearOAuthTxCookie(w http.ResponseWriter) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     oauthTxCookieName,
+		Value:    "",
+		Path:     "/v2/auth/h/redirect",
+		MaxAge:   -1,
+		Expires:  time.Unix(0, 0),
+		HttpOnly: true,
+		Secure:   strings.HasPrefix(s.cfg.APIEndpoint, "https://"),
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+func (s *Server) handleGitHubLogin(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.GitHubClientID == "" || s.cfg.GitHubClientSecret == "" {
+		writeError(w, http.StatusServiceUnavailable, "github oauth not configured")
+		return
+	}
+	returnTo, ok := sanitizeReturnTo(r.URL.Query().Get("return_to"))
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid return_to path")
+		return
+	}
+	state, err := randomBase64URL(32)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to initialize oauth state")
+		return
+	}
+	verifier, err := randomBase64URL(32)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to initialize pkce verifier")
+		return
+	}
+	sum := sha256.Sum256([]byte(verifier))
+	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
+
+	sealed, err := s.sealOAuthTx(oauthTx{
+		State:        state,
+		CodeVerifier: verifier,
+		ReturnTo:     returnTo,
+		Exp:          time.Now().Add(10 * time.Minute).Unix(),
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to seal oauth transaction")
+		return
+	}
+
+	http.SetCookie(w, &http.Cookie{
+		Name:     oauthTxCookieName,
+		Value:    sealed,
+		Path:     "/v2/auth/h/redirect",
+		MaxAge:   600,
+		HttpOnly: true,
+		Secure:   strings.HasPrefix(s.cfg.APIEndpoint, "https://"),
+		SameSite: http.SameSiteLaxMode,
+	})
+
+	oauthBase := s.githubOAuthBase
+	if oauthBase == "" {
+		oauthBase = "https://github.com"
+	}
+	q := url.Values{
+		"client_id":             {s.cfg.GitHubClientID},
+		"redirect_uri":          {strings.TrimRight(s.cfg.APIEndpoint, "/") + "/v2/auth/h/redirect"},
+		"scope":                 {"read:user user:email"},
+		"state":                 {state},
+		"code_challenge":        {challenge},
+		"code_challenge_method": {"S256"},
+	}
+	http.Redirect(w, r, strings.TrimRight(oauthBase, "/")+"/login/oauth/authorize?"+q.Encode(), http.StatusFound)
+}
+
 func (s *Server) handleGitHubRedirect(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.GitHubClientID == "" || s.cfg.GitHubClientSecret == "" {
+		writeError(w, http.StatusServiceUnavailable, "github oauth not configured")
+		return
+	}
 	code := r.URL.Query().Get("code")
 	state := r.URL.Query().Get("state")
 	if code == "" || state == "" {
 		writeError(w, http.StatusBadRequest, "missing code or state")
 		return
 	}
-	target, ok := s.cfg.BuildOAuthRedirectURL(state, code)
-	if !ok {
-		writeError(w, http.StatusBadRequest, "disallowed oauth redirect target")
+
+	c, err := r.Cookie(oauthTxCookieName)
+	s.clearOAuthTxCookie(w)
+	if err != nil || c.Value == "" {
+		writeError(w, http.StatusBadRequest, "missing oauth transaction")
 		return
 	}
-	http.Redirect(w, r, target, http.StatusFound)
+	tx, err := s.openOAuthTx(c.Value)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid or expired oauth transaction")
+		return
+	}
+	if subtle.ConstantTimeCompare([]byte(tx.State), []byte(state)) != 1 {
+		writeError(w, http.StatusBadRequest, "invalid oauth state")
+		return
+	}
+
+	ghUser, err := s.exchangeGitHubCodeWithVerifier(r.Context(), code, tx.CodeVerifier)
+	if err != nil {
+		s.log.Warn("github oauth exchange failed", "err", err)
+		writeError(w, http.StatusUnauthorized, "oauth exchange failed")
+		return
+	}
+	var emailPtr *string
+	if ghUser.Email != "" {
+		e := ghUser.Email
+		emailPtr = &e
+	}
+	ghID := ghUser.ID
+	user, err := s.store.UpsertOAuthUser(r.Context(), &ghID, ghUser.Login, emailPtr)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	token, err := s.tokens.IssueUserSession(user.ID.String(), userSessionTTL)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to issue session token")
+		return
+	}
+	s.setSessionCookie(w, token)
+
+	returnTo, ok := sanitizeReturnTo(tx.ReturnTo)
+	if !ok {
+		returnTo = "/"
+	}
+	http.Redirect(w, r, strings.TrimRight(s.cfg.FrontendURL, "/")+returnTo, http.StatusFound)
 }
 
 func (s *Server) handleAuthExchange(w http.ResponseWriter, r *http.Request) {
@@ -242,16 +466,7 @@ func (s *Server) handleAuthExchange(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to issue session token")
 		return
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name:     s.cfg.CookieName,
-		Value:    token,
-		Domain:   s.cfg.CookieDomain,
-		Path:     "/",
-		MaxAge:   int(userSessionTTL.Seconds()),
-		HttpOnly: true,
-		Secure:   strings.HasPrefix(s.cfg.APIEndpoint, "https://"),
-		SameSite: http.SameSiteLaxMode,
-	})
+	s.setSessionCookie(w, token)
 	writeJSON(w, http.StatusOK, map[string]string{"access_token": token})
 }
 
@@ -282,13 +497,33 @@ type githubUserInfo struct {
 }
 
 func (s *Server) exchangeGitHubCode(ctx context.Context, code string) (*githubUserInfo, error) {
-	client := &http.Client{Timeout: 10 * time.Second}
+	return s.exchangeGitHubCodeWithVerifier(ctx, code, "")
+}
+
+func (s *Server) exchangeGitHubCodeWithVerifier(ctx context.Context, code, codeVerifier string) (*githubUserInfo, error) {
+	client := s.oauthClient
+	if client == nil {
+		client = &http.Client{Timeout: 10 * time.Second}
+	}
+	oauthBase := s.githubOAuthBase
+	if oauthBase == "" {
+		oauthBase = "https://github.com"
+	}
+	apiBase := s.githubAPIBase
+	if apiBase == "" {
+		apiBase = "https://api.github.com"
+	}
+
 	form := url.Values{
 		"client_id":     {s.cfg.GitHubClientID},
 		"client_secret": {s.cfg.GitHubClientSecret},
 		"code":          {code},
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://github.com/login/oauth/access_token", strings.NewReader(form.Encode()))
+	if codeVerifier != "" {
+		form.Set("code_verifier", codeVerifier)
+		form.Set("redirect_uri", strings.TrimRight(s.cfg.APIEndpoint, "/")+"/v2/auth/h/redirect")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(oauthBase, "/")+"/login/oauth/access_token", strings.NewReader(form.Encode()))
 	if err != nil {
 		return nil, err
 	}
@@ -309,7 +544,7 @@ func (s *Server) exchangeGitHubCode(ctx context.Context, code string) (*githubUs
 		return nil, errors.New("invalid github token response")
 	}
 
-	userReq, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.github.com/user", nil)
+	userReq, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(apiBase, "/")+"/user", nil)
 	if err != nil {
 		return nil, err
 	}

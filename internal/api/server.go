@@ -18,15 +18,18 @@ import (
 
 // Server wires dependencies and routes with centralized AuthZ policies.
 type Server struct {
-	cfg     *config.Config
-	store   db.Store
-	objects storage.ObjectStore
-	tokens  *auth.TokenService
-	policy  *auth.Policy
-	athena  *AthenaHub
-	log     *slog.Logger
-	maps    *mapsProxy
-	authRL  *ipRateLimiter
+	cfg             *config.Config
+	store           db.Store
+	objects         storage.ObjectStore
+	tokens          *auth.TokenService
+	policy          *auth.Policy
+	athena          *AthenaHub
+	log             *slog.Logger
+	maps            *mapsProxy
+	authRL          *ipRateLimiter
+	oauthClient     *http.Client
+	githubOAuthBase string
+	githubAPIBase   string
 }
 
 func NewServer(
@@ -82,6 +85,7 @@ func (s *Server) Router() chi.Router {
 	r.Group(func(pub chi.Router) {
 		pub.Use(s.authRL.middleware)
 		pub.Post("/v2/pilotauth", s.handlePilotAuth)
+		pub.Get("/v2/auth/h/login", s.handleGitHubLogin)
 		pub.Get("/v2/auth/h/redirect", s.handleGitHubRedirect)
 		pub.Get("/v2/auth", s.handleAuthExchange)
 		pub.Post("/v2/auth", s.handleAuthExchange)
