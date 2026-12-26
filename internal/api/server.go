@@ -126,6 +126,7 @@ func (s *Server) Router() chi.Router {
 		dev.Get("/v1/devices/{dongle_id}/routes/preserved", s.handleListPreservedRoutes)
 		dev.Get("/v1/navigation/{dongle_id}/locations", s.handleGetLocations)
 		dev.Get("/connectdata/bootlog/{dongle_id}/{file}", s.handleDownloadBootlog)
+		dev.Get("/connectdata/bootlog/{dongle_id}/derived/{file}", s.handleDownloadDerivedBootlog)
 	})
 
 	// --- Device or owner endpoints (excludes shared viewers and scoped tokens) ---

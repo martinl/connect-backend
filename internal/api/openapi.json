@@ -546,13 +546,13 @@
         ],
         "responses": {
           "200": {
-            "description": "JSON array of URLs to boot log files. Files are available at each URL for one hour from the time of the request.",
+            "description": "JSON array of boot/crash log metadata objects",
             "content": {
               "application/json": {
                 "schema": {
                   "type": "array",
                   "items": {
-                    "type": "string"
+                    "$ref": "#/components/schemas/Bootlog"
                   }
                 }
               }
@@ -2370,6 +2370,7 @@
           "media"
         ],
         "summary": "Download raw bootlog file",
+        "description": "Downloads a top-level raw bootlog file (e.g. 00000069--0b1011f343.zst). For decoded .unlog files, use /connectdata/bootlog/{dongleId}/derived/{file}.",
         "security": [
           {
             "AuthUser": []
@@ -2394,12 +2395,58 @@
             "required": true,
             "schema": {
               "type": "string"
-            }
+            },
+            "description": "Top-level bootlog filename (e.g. 00000069--0b1011f343.zst)"
           }
         ],
         "responses": {
           "200": {
             "description": "Bootlog stream"
+          },
+          "206": {
+            "description": "Partial content"
+          }
+        }
+      }
+    },
+    "/connectdata/bootlog/{dongleId}/derived/{file}": {
+      "get": {
+        "tags": [
+          "media"
+        ],
+        "summary": "Download derived bootlog (.unlog)",
+        "description": "Downloads a worker-decoded .unlog bootlog file (e.g. 00000069--0b1011f343.unlog).",
+        "security": [
+          {
+            "AuthUser": []
+          },
+          {
+            "AuthDevice": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "dongleId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "16-character device dongle ID"
+          },
+          {
+            "name": "file",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Derived .unlog filename (e.g. 00000069--0b1011f343.unlog)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Decoded bootlog text stream"
           },
           "206": {
             "description": "Partial content"
@@ -2940,6 +2987,52 @@
       }
     },
     "schemas": {
+      "Bootlog": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "example": 4
+          },
+          "dongle_id": {
+            "type": "string",
+            "example": "ad00553660e74b16"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "boot",
+              "crash"
+            ]
+          },
+          "raw_key": {
+            "type": "string",
+            "example": "devices/ad00553660e74b16/boot/00000069--0b1011f343.zst"
+          },
+          "unlog_key": {
+            "type": "string",
+            "nullable": true,
+            "example": "devices/ad00553660e74b16/boot/derived/00000069--0b1011f343.unlog"
+          },
+          "recorded_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "dongle_id",
+          "kind",
+          "raw_key",
+          "created_at"
+        ]
+      },
       "Profile": {
         "type": "object",
         "properties": {

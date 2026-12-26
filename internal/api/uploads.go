@@ -260,6 +260,17 @@ func (s *Server) handleDownloadBootlog(w http.ResponseWriter, r *http.Request) {
 	s.streamFromS3(w, r, key, file, false)
 }
 
+func (s *Server) handleDownloadDerivedBootlog(w http.ResponseWriter, r *http.Request) {
+	dongleID := chi.URLParam(r, "dongle_id")
+	file := chi.URLParam(r, "file")
+	key, err := storage.BootlogDerivedDownloadKey(dongleID, file)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid derived bootlog path")
+		return
+	}
+	s.streamFromS3(w, r, key, file, false)
+}
+
 func (s *Server) streamFromS3(w http.ResponseWriter, r *http.Request, key, filename string, inline bool) {
 	out, err := s.objects.Get(r.Context(), key, r.Header.Get("Range"))
 	if err != nil {

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -257,5 +258,30 @@ func TestGitHubOAuthPKCEFlow(t *testing.T) {
 	env.router.ServeHTTP(meRec, meReq)
 	if meRec.Code != http.StatusOK || !strings.Contains(meRec.Body.String(), `"alice"`) {
 		t.Fatalf("GET /v1/me with session cookie = %d body=%s", meRec.Code, meRec.Body.String())
+	}
+}
+
+func TestDownloadDerivedBootlog(t *testing.T) {
+	env := setupTestEnv(t)
+	key, err := storage.BootlogDerivedDownloadKey(env.dongle, "00000069--0b1011f343.unlog")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.objects.Put(t.Context(), key, bytes.NewReader([]byte("boot line 1\n")), 12, "text/plain; charset=utf-8"); err != nil {
+		t.Fatal(err)
+	}
+
+	ok := env.do(http.MethodGet, "/connectdata/bootlog/"+env.dongle+"/derived/00000069--0b1011f343.unlog", env.ownerToken, "")
+	if ok.Code != http.StatusOK || ok.Body.String() != "boot line 1\n" {
+		t.Fatalf("GET derived bootlog = %d body=%q", ok.Code, ok.Body.String())
+	}
+	if ct := ok.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/plain") {
+		t.Fatalf("expected text/plain Content-Type, got %q", ct)
+	}
+
+	// Non-.unlog or traversal paths must be rejected with 400.
+	bad := env.do(http.MethodGet, "/connectdata/bootlog/"+env.dongle+"/derived/00000069--0b1011f343.zst", env.ownerToken, "")
+	if bad.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for non-.unlog derived bootlog, got %d", bad.Code)
 	}
 }

@@ -320,6 +320,10 @@ func TestAuthZMatrix(t *testing.T) {
 			anon: 401, guest: 403, viewer: 200, otherDev: 403, owner: 200, admin: 200, mediaTok: 401,
 		},
 		{
+			name: "device bootlog derived download (missing -> 404)", method: "GET", path: "/connectdata/bootlog/" + env.dongle + "/derived/00000001--abc.unlog",
+			anon: 401, guest: 403, viewer: 404, otherDev: 403, owner: 404, admin: 404, mediaTok: 401,
+		},
+		{
 			name: "device patch v1.1 (owner only)", method: "PATCH", path: "/v1.1/devices/" + env.dongle,
 			body: `{"alias":"Updated"}`,
 			anon: 401, guest: 403, viewer: 403, otherDev: 403, owner: 200, admin: 200, mediaTok: 401,

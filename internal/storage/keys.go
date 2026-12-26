@@ -118,6 +118,14 @@ func BootlogDerivedKey(dongleID, rawFilename string) (string, error) {
 	return fmt.Sprintf("devices/%s/boot/derived/%s", dongleID, outName), nil
 }
 
+// BootlogDerivedDownloadKey builds the canonical S3 key for downloading a derived .unlog file.
+func BootlogDerivedDownloadKey(dongleID, file string) (string, error) {
+	if !DongleIDRe.MatchString(dongleID) || !IsSafeToken(file) || !strings.HasSuffix(file, ".unlog") {
+		return "", ErrInvalidKey
+	}
+	return fmt.Sprintf("devices/%s/boot/derived/%s", dongleID, file), nil
+}
+
 // CrashlogKey builds the canonical S3 key for a device crashlog.
 func CrashlogKey(dongleID, logID, commit, name string) (string, error) {
 	if !DongleIDRe.MatchString(dongleID) || !IsSafeToken(logID) || !IsSafeToken(commit) || !IsSafeToken(name) {
