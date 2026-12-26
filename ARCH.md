@@ -94,7 +94,7 @@ Device IDs follow openpilot's canonical derivation: `SHA-256(imei + imei2 + seri
 | `RequireRouteWrite` | Device owner (`owner_id` or `device_shares.role = 'owner'`) or superuser only (`PATCH`, `POST`/`DELETE /preserve`, `DELETE /connectdata/delete/*`) | Anonymous (even if route is public), shared viewers, devices, **all scoped tokens** |
 | `RequireUploadDevice` | Matching device JWT or `upload:<dongle>` scoped token | Anonymous, users, other devices, `media:*` tokens |
 
-`internal/api/authz_matrix_test.go` verifies 30 endpoints against all 7 principal classes (anonymous, guest user, shared `viewer`, other device, owner, superuser, scoped media/upload tokens) plus `TestFrontendContractCompat`. `internal/api/security_test.go` verifies server-side logout revocation, `/maps/*` hardening, `TRUSTED_PROXY_HEADER`, and `Cache-Control: no-store`. `internal/api/openapi_contract_test.go` validates all implemented Comma endpoints against `comma-openapi.json`.
+`internal/api/authz_matrix_test.go` verifies 30+ endpoints against all 7 principal classes (anonymous, guest user, shared `viewer`, other device, owner, superuser, scoped media/upload tokens) plus `TestFrontendContractCompat`. `internal/api/security_test.go` verifies server-side logout revocation, PKCE GitHub OAuth login/callback, `/maps/*` hardening, `TRUSTED_PROXY_HEADER`, and `Cache-Control: no-store`. `internal/api/openapi_contract_test.go` validates all implemented Comma endpoints against `comma-openapi.json` and enforces 1:1 `chi.Walk` parity with `internal/api/openapi.json`.
 
 ---
 
@@ -368,7 +368,7 @@ Regardless of replica count (and especially during rolling restarts), add a `loc
 
 ### Kubernetes Manifests (`deploy/k8s/`)
 - **Gateway API HTTPRoutes**: `openpilot-api` and `openpilot-athena` route to `connect-backend:3112` with `600s` request/backend timeouts (supporting long-lived uploads and Athena WebSockets).
-- **Probes & observability**: Readiness (`/readyz`), liveness (`/healthz`), and Prometheus `/metrics` (Go/process collectors, `http_requests_in_flight`, `http_requests_total`, `http_request_duration_seconds` keyed by `chi` route pattern with no query strings, `athena_connected_devices`, `active_uploads`, `upload_bytes_total`, `ingest_jobs_total`, and `ingest_job_duration_seconds`) target the internal `:9090` port and are kept off public Gateway API `HTTPRoute`s. `backend-deployment.yaml` sets `prometheus.io/*` pod annotations, and `deploy/k8s/servicemonitor.yaml` provides an optional Prometheus Operator `ServiceMonitor`.
+- **Probes & observability**: Readiness (`/readyz`), liveness (`/healthz`), and Prometheus `/metrics` (Go/process collectors, `http_requests_in_flight`, `http_requests_total`, `http_request_duration_seconds` keyed by `chi` route pattern with no query strings, `athena_connected_devices`, `active_uploads`, `upload_bytes_total`, `connect_storage_bytes`, `ingest_jobs_total`, and `ingest_job_duration_seconds`) target the internal `:9090` port and are kept off public Gateway API `HTTPRoute`s. `backend-deployment.yaml` sets `prometheus.io/*` pod annotations, `deploy/k8s/servicemonitor.yaml` provides an optional Prometheus Operator `ServiceMonitor`, and `deploy/k8s/dashboards/` provides `connect-red.json` and `connect-app.json` Grafana dashboards.
 - **Scaling transition**: Once the Valkey Sentinel (or pod-to-pod) changes in Section 7 land, switch `backend-deployment.yaml` from `replicas: 1` / `strategy: Recreate` to `replicas: >= 2` / `strategy: RollingUpdate` with a `PodDisruptionBudget`.
 
 ### Pre-Production Checklist
