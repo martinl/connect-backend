@@ -1698,7 +1698,15 @@
         ],
         "responses": {
           "200": {
-            "description": "Ready"
+            "description": "Ready",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string",
+                  "example": "ok"
+                }
+              }
+            }
           },
           "503": {
             "description": "Database unavailable"
@@ -1777,6 +1785,27 @@
               "type": "string"
             },
             "description": "Optional relative frontend path (default /) or allowlisted mobile redirect URI (e.g. connect://auth)"
+          },
+          {
+            "name": "code_challenge",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "PKCE S256 code_challenge (required when return_to is MOBILE_OAUTH_REDIRECT_URI)"
+          },
+          {
+            "name": "code_challenge_method",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "S256"
+              ]
+            },
+            "description": "PKCE method (must be S256 when return_to is MOBILE_OAUTH_REDIRECT_URI)"
           }
         ],
         "responses": {
@@ -1847,8 +1876,8 @@
           }
         ],
         "responses": {
-          "200": {
-            "description": "Logged out"
+          "204": {
+            "description": "Logged out (session tokens revoked and cookie cleared)"
           }
         }
       }
@@ -1896,7 +1925,17 @@
         ],
         "responses": {
           "200": {
-            "description": "ICE server list"
+            "description": "ICE server list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ICEServer"
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -1914,7 +1953,25 @@
         ],
         "responses": {
           "200": {
-            "description": "ICE/TURN configuration"
+            "description": "ICE/TURN configuration",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "iceServers": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/ICEServer"
+                      }
+                    }
+                  },
+                  "required": [
+                    "iceServers"
+                  ]
+                }
+              }
+            }
           }
         }
       }
@@ -1932,7 +1989,17 @@
         ],
         "responses": {
           "200": {
-            "description": "Success"
+            "description": "Array of users",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AdminUser"
+                  }
+                }
+              }
+            }
           },
           "403": {
             "description": "Superuser required"
@@ -1953,7 +2020,17 @@
         ],
         "responses": {
           "200": {
-            "description": "Success"
+            "description": "Array of devices",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AdminDevice"
+                  }
+                }
+              }
+            }
           },
           "403": {
             "description": "Superuser required"
@@ -1974,7 +2051,14 @@
         ],
         "responses": {
           "200": {
-            "description": "Success"
+            "description": "Aggregate system statistics",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminStats"
+                }
+              }
+            }
           },
           "403": {
             "description": "Superuser required"
@@ -1993,9 +2077,32 @@
             "AuthUser": []
           }
         ],
+        "parameters": [
+          {
+            "name": "dongle_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
-            "description": "Success"
+            "description": "Map of dongle_id to recent cloudlog entries",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "array",
+                    "items": {
+                      "type": "object"
+                    }
+                  }
+                }
+              }
+            }
           },
           "403": {
             "description": "Superuser required"
@@ -2030,7 +2137,17 @@
         ],
         "responses": {
           "200": {
-            "description": "Array of cloudlog JSON entries"
+            "description": "Array of cloudlog JSON entries",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -2077,7 +2194,26 @@
         },
         "responses": {
           "200": {
-            "description": "Updated firehose state"
+            "description": "Updated firehose state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "dongle_id": {
+                      "type": "string"
+                    },
+                    "firehose": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "dongle_id",
+                    "firehose"
+                  ]
+                }
+              }
+            }
           }
         }
       }
@@ -2106,7 +2242,22 @@
         ],
         "responses": {
           "200": {
-            "description": "Cleared"
+            "description": "Cleared",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "success"
+                  ]
+                }
+              }
+            }
           }
         }
       }
@@ -2135,7 +2286,22 @@
         ],
         "responses": {
           "200": {
-            "description": "Updated"
+            "description": "Updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "success"
+                  ]
+                }
+              }
+            }
           }
         }
       }
@@ -2295,7 +2461,14 @@
         ],
         "responses": {
           "200": {
-            "description": "Decoded qlog events and type counts"
+            "description": "Decoded qlog events and type counts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QLogInspectResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -2337,10 +2510,26 @@
         ],
         "responses": {
           "200": {
-            "description": "Bootlog stream"
+            "description": "Bootlog stream",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
           },
           "206": {
-            "description": "Partial content"
+            "description": "Partial content",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
           }
         }
       }
@@ -2382,10 +2571,26 @@
         ],
         "responses": {
           "200": {
-            "description": "Decoded bootlog text stream"
+            "description": "Decoded bootlog text stream",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
           },
           "206": {
-            "description": "Partial content"
+            "description": "Partial content",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
           }
         }
       }
@@ -2414,7 +2619,14 @@
         ],
         "responses": {
           "200": {
-            "description": "Deleted object count"
+            "description": "Deleted object count",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteObjectsResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -2452,7 +2664,14 @@
         ],
         "responses": {
           "200": {
-            "description": "Deleted object count"
+            "description": "Deleted object count",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteObjectsResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -2501,7 +2720,17 @@
         ],
         "responses": {
           "200": {
-            "description": "Asset stream"
+            "description": "Segment GPS coordinates",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                }
+              }
+            }
           },
           "206": {
             "description": "Partial content"
@@ -2553,7 +2782,17 @@
         ],
         "responses": {
           "200": {
-            "description": "Asset stream"
+            "description": "Segment timeline events",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                }
+              }
+            }
           },
           "206": {
             "description": "Partial content"
@@ -2605,7 +2844,15 @@
         ],
         "responses": {
           "200": {
-            "description": "Asset stream"
+            "description": "Horizontal JPEG thumbnail strip",
+            "content": {
+              "image/jpeg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
           },
           "206": {
             "description": "Partial content"
@@ -2665,10 +2912,26 @@
         ],
         "responses": {
           "200": {
-            "description": "Asset stream"
+            "description": "Asset stream",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
           },
           "206": {
-            "description": "Partial content"
+            "description": "Partial content",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
           }
         }
       }
@@ -2717,7 +2980,15 @@
         ],
         "responses": {
           "200": {
-            "description": "Video stream"
+            "description": "Video stream",
+            "content": {
+              "video/mp4": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
           }
         }
       }
@@ -2771,7 +3042,14 @@
         ],
         "responses": {
           "201": {
-            "description": "Uploaded"
+            "description": "Uploaded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -2808,7 +3086,14 @@
         ],
         "responses": {
           "201": {
-            "description": "Uploaded"
+            "description": "Uploaded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -2861,7 +3146,14 @@
         ],
         "responses": {
           "201": {
-            "description": "Uploaded"
+            "description": "Uploaded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -2871,8 +3163,8 @@
         "tags": [
           "auth"
         ],
-        "summary": "Exchange mobile OAuth one-time code for user JWT",
-        "description": "Exchanges the single-use 60s code returned to MOBILE_OAUTH_REDIRECT_URI (connect://auth?code=...) for a user session JWT.",
+        "summary": "Exchange mobile OAuth one-time code + PKCE verifier for user JWT",
+        "description": "Atomically consumes the single-use 60s code returned to MOBILE_OAUTH_REDIRECT_URI (connect://auth?code=...) and verifies the app-side PKCE code_verifier (S256).",
         "security": [
           {
             "AuthPublic": []
@@ -2887,10 +3179,14 @@
                 "properties": {
                   "code": {
                     "type": "string"
+                  },
+                  "code_verifier": {
+                    "type": "string"
                   }
                 },
                 "required": [
-                  "code"
+                  "code",
+                  "code_verifier"
                 ]
               }
             }
@@ -2916,10 +3212,10 @@
             }
           },
           "400": {
-            "description": "Missing or malformed code"
+            "description": "Missing or malformed code/code_verifier"
           },
           "401": {
-            "description": "Invalid or expired exchange code"
+            "description": "Invalid/expired code or code_verifier mismatch"
           }
         }
       }
@@ -2981,6 +3277,164 @@
       }
     },
     "schemas": {
+      "AdminUser": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "github_id": {
+            "type": "integer",
+            "format": "int64",
+            "nullable": true
+          },
+          "name": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string",
+            "nullable": true
+          },
+          "superuser": {
+            "type": "boolean"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "superuser",
+          "created_at",
+          "updated_at"
+        ]
+      },
+      "AdminDevice": {
+        "type": "object",
+        "properties": {
+          "dongle_id": {
+            "type": "string"
+          },
+          "owner_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          },
+          "public_key": {
+            "type": "string"
+          },
+          "imei": {
+            "type": "string"
+          },
+          "serial": {
+            "type": "string"
+          },
+          "device_type": {
+            "type": "string"
+          },
+          "alias": {
+            "type": "string"
+          },
+          "uploads_allowed": {
+            "type": "boolean"
+          },
+          "firehose": {
+            "type": "boolean"
+          },
+          "storage_bytes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "online": {
+            "type": "boolean"
+          },
+          "last_ping_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "last_location": {
+            "type": "object",
+            "nullable": true
+          },
+          "saved_locations": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "nullable": true
+          },
+          "openpilot_version": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "dongle_id",
+          "public_key",
+          "imei",
+          "serial",
+          "device_type",
+          "alias",
+          "uploads_allowed",
+          "firehose",
+          "storage_bytes",
+          "online",
+          "openpilot_version",
+          "created_at"
+        ]
+      },
+      "AdminStats": {
+        "type": "object",
+        "properties": {
+          "total_users": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total_devices": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "online_devices": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total_routes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total_meters": {
+            "type": "number"
+          },
+          "total_storage_bytes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "pending_ingest_jobs": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "required": [
+          "total_users",
+          "total_devices",
+          "online_devices",
+          "total_routes",
+          "total_meters",
+          "total_storage_bytes",
+          "pending_ingest_jobs"
+        ]
+      },
       "Bootlog": {
         "type": "object",
         "properties": {
@@ -4426,6 +4880,148 @@
             "success": 1
           }
         }
+      },
+      "ICEServer": {
+        "type": "object",
+        "properties": {
+          "urls": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            ]
+          },
+          "username": {
+            "type": "string"
+          },
+          "credential": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "urls"
+        ]
+      },
+      "QLogEvent": {
+        "type": "object",
+        "properties": {
+          "index": {
+            "type": "integer"
+          },
+          "type": {
+            "type": "string"
+          },
+          "log_mono_time": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "valid": {
+            "type": "boolean"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "index",
+          "type",
+          "log_mono_time",
+          "valid",
+          "text"
+        ]
+      },
+      "QLogInspectResponse": {
+        "type": "object",
+        "properties": {
+          "fullname": {
+            "type": "string"
+          },
+          "segment": {
+            "type": "integer"
+          },
+          "truncated_stream": {
+            "type": "boolean"
+          },
+          "total_messages": {
+            "type": "integer"
+          },
+          "event_types": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "event_counts": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer"
+            }
+          },
+          "selected_event": {
+            "type": "string"
+          },
+          "matched_count": {
+            "type": "integer"
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/QLogEvent"
+            }
+          }
+        },
+        "required": [
+          "fullname",
+          "segment",
+          "truncated_stream",
+          "total_messages",
+          "event_types",
+          "event_counts",
+          "matched_count",
+          "limit",
+          "offset",
+          "events"
+        ]
+      },
+      "UploadResponse": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "bytes": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "required": [
+          "key",
+          "bytes"
+        ]
+      },
+      "DeleteObjectsResponse": {
+        "type": "object",
+        "properties": {
+          "deleted_objects": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "required": [
+          "deleted_objects"
+        ]
       }
     },
     "parameters": {

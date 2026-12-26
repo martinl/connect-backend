@@ -204,10 +204,11 @@ func (s *Server) handlePilotPair(w http.ResponseWriter, r *http.Request) {
 const oauthTxCookieName = "oauth_tx"
 
 type oauthTx struct {
-	State        string `json:"s"`
-	CodeVerifier string `json:"v"`
-	ReturnTo     string `json:"r"`
-	Exp          int64  `json:"e"`
+	State            string `json:"s"`
+	CodeVerifier     string `json:"v"`
+	ReturnTo         string `json:"r"`
+	AppCodeChallenge string `json:"c,omitempty"`
+	Exp              int64  `json:"e"`
 }
 
 func (s *Server) oauthTxKey() []byte {
@@ -279,6 +280,23 @@ func hashOAuthCode(raw string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func isValidPKCEToken(s string, allowTildeDot bool) bool {
+	if len(s) < 43 || len(s) > 128 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
+			continue
+		}
+		if allowTildeDot && (c == '.' || c == '~') {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
 func (s *Server) validateReturnTo(raw string) (target string, isMobile bool, ok bool) {
 	trimmed := strings.TrimSpace(raw)
 	if s.cfg != nil && s.cfg.MobileOAuthRedirectURI != "" && trimmed == s.cfg.MobileOAuthRedirectURI {
@@ -334,10 +352,19 @@ func (s *Server) handleGitHubLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "github oauth not configured")
 		return
 	}
-	returnTo, _, ok := s.validateReturnTo(r.URL.Query().Get("return_to"))
+	returnTo, isMobile, ok := s.validateReturnTo(r.URL.Query().Get("return_to"))
 	if !ok {
 		writeError(w, http.StatusBadRequest, "invalid return_to path")
 		return
+	}
+	var appChallenge string
+	if isMobile {
+		appChallenge = strings.TrimSpace(r.URL.Query().Get("code_challenge"))
+		method := strings.TrimSpace(r.URL.Query().Get("code_challenge_method"))
+		if method != "S256" || !isValidPKCEToken(appChallenge, false) {
+			writeError(w, http.StatusBadRequest, "missing or invalid PKCE code_challenge (S256 required)")
+			return
+		}
 	}
 	state, err := randomBase64URL(32)
 	if err != nil {
@@ -353,10 +380,11 @@ func (s *Server) handleGitHubLogin(w http.ResponseWriter, r *http.Request) {
 	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
 
 	sealed, err := s.sealOAuthTx(oauthTx{
-		State:        state,
-		CodeVerifier: verifier,
-		ReturnTo:     returnTo,
-		Exp:          time.Now().Add(10 * time.Minute).Unix(),
+		State:            state,
+		CodeVerifier:     verifier,
+		ReturnTo:         returnTo,
+		AppCodeChallenge: appChallenge,
+		Exp:              time.Now().Add(10 * time.Minute).Unix(),
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to seal oauth transaction")
@@ -439,12 +467,16 @@ func (s *Server) handleGitHubRedirect(w http.ResponseWriter, r *http.Request) {
 		isMobile = false
 	}
 	if isMobile {
+		if !isValidPKCEToken(tx.AppCodeChallenge, false) {
+			writeError(w, http.StatusBadRequest, "missing mobile PKCE code_challenge")
+			return
+		}
 		oneTimeCode, err := randomBase64URL(32)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "failed to issue exchange code")
 			return
 		}
-		if err := s.store.CreateOAuthCode(r.Context(), hashOAuthCode(oneTimeCode), user.ID, time.Now().UTC().Add(oauthCodeTTL)); err != nil {
+		if err := s.store.CreateOAuthCode(r.Context(), hashOAuthCode(oneTimeCode), user.ID, tx.AppCodeChallenge, time.Now().UTC().Add(oauthCodeTTL)); err != nil {
 			writeStoreError(w, err)
 			return
 		}
@@ -471,23 +503,31 @@ func (s *Server) handleGitHubRedirect(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleMobileOAuthExchange(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Code string `json:"code"`
+		Code         string `json:"code"`
+		CodeVerifier string `json:"code_verifier"`
 	}
 	if !decodeJSON(w, r, &req) {
 		return
 	}
 	code := strings.TrimSpace(req.Code)
-	if code == "" {
-		writeError(w, http.StatusBadRequest, "missing code")
+	verifier := strings.TrimSpace(req.CodeVerifier)
+	if code == "" || !isValidPKCEToken(verifier, true) {
+		writeError(w, http.StatusBadRequest, "missing or invalid code or code_verifier")
 		return
 	}
-	userID, err := s.store.ConsumeOAuthCode(r.Context(), hashOAuthCode(code))
+	userID, expectedChallenge, err := s.store.ConsumeOAuthCode(r.Context(), hashOAuthCode(code))
 	if errors.Is(err, db.ErrNotFound) {
 		writeError(w, http.StatusUnauthorized, "invalid or expired code")
 		return
 	}
 	if err != nil {
 		writeStoreError(w, err)
+		return
+	}
+	sum := sha256.Sum256([]byte(verifier))
+	gotChallenge := base64.RawURLEncoding.EncodeToString(sum[:])
+	if expectedChallenge == "" || subtle.ConstantTimeCompare([]byte(expectedChallenge), []byte(gotChallenge)) != 1 {
+		writeError(w, http.StatusUnauthorized, "invalid code_verifier")
 		return
 	}
 	token, err := s.tokens.IssueUserSession(userID.String(), userSessionTTL)

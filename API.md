@@ -3,7 +3,7 @@
 Complete reference of every HTTP and WebSocket endpoint served by `connect-backend` on `:3112` (`PORT`) and `:9090` (`METRICS_PORT`).
 
 Contract compatibility is verified by:
-- [openapi_contract_test.go](internal/api/openapi_contract_test.go) against [comma-openapi.json](internal/api/testdata/comma-openapi.json) (`0` divergences on all implemented Comma endpoints).
+- [openapi_contract_test.go](internal/api/openapi_contract_test.go) against [comma-openapi.json](internal/api/testdata/comma-openapi.json) (`0` divergences on all implemented Comma endpoints) and `TestOpenAPISpecRouterParity` (`chi.Walk` 1:1 parity against [openapi.json](internal/api/openapi.json)).
 - [authz_matrix_test.go](internal/api/authz_matrix_test.go) (`TestAuthZMatrix` across 7 principals / 30 routes × 7 principals including shared `viewer`, and `TestFrontendContractCompat` for `openpilot-frontend`).
 - [security_test.go](internal/api/security_test.go) (server-side logout JWT revocation, `/maps/*` hardening, `TRUSTED_PROXY_HEADER` rate limiting, and `Cache-Control: no-store`).
 
@@ -64,7 +64,7 @@ Contract compatibility is verified by:
 
 | Method | Path | Policy | Response |
 |---|---|---|---|
-| `GET` | `/metrics` | `Public` | `200` Prometheus text exposition format (Go/process collectors, `http_*` by `chi` route pattern with no query strings, `athena_connected_devices`, `active_uploads`, `upload_bytes_total`, `ingest_jobs_total`, `ingest_job_duration_seconds`) |
+| `GET` | `/metrics` | `Public` | `200` Prometheus text exposition format (Go/process collectors, `http_*` by `chi` route pattern with no query strings, `athena_connected_devices`, `active_uploads`, `upload_bytes_total`, `connect_storage_bytes`, `ingest_jobs_total`, `ingest_job_duration_seconds`) |
 | `GET` | `/healthz` | `Public` | `200` `ok` |
 | `GET` | `/readyz` | `Public` | `200` `ok` if Postgres responds to `Ping`, else `503` |
 
@@ -74,12 +74,14 @@ Contract compatibility is verified by:
 
 | Method | Path | Policy | Request / Query | Response & Notes |
 |---|---|---|---|---|
+| `GET` | `/` | `Public` | — | Interactive Scalar API Reference UI backed by `/openapi.json` |
+| `GET` | `/openapi.json` | `Public` | — | Embedded OpenAPI 3.1.0 specification with `API_ENDPOINT` and `FRONTEND_URL` injected |
 | `GET` | `/healthz` | `Public` | — | `200` `{"status":"ok"}` |
 | `GET` | `/readyz` | `Public` | — | `200` `{"status":"ok"}` or `503` on DB failure |
 | `POST` | `/v2/pilotauth` | `Public` (IP RL) | Query params or JSON body: `imei`, `imei2`, `serial`, `public_key`, `register_token` (signed with `register=true`) | `200` `{"dongle_id":"...","access_token":""}`; `403` if `REGISTRATION_ENABLED=false`; `401` on invalid token |
-| `GET` | `/v2/auth/h/login` | `Public` (IP RL) | Query: `return_to`? (safe relative path, default `/`, or `MOBILE_OAUTH_REDIRECT_URI` e.g. `connect://auth`) | Generates CSPRNG `state` + PKCE `S256` verifier sealed in AES-GCM `HttpOnly` cookie `oauth_tx`, redirects (`302`) to GitHub OAuth |
+| `GET` | `/v2/auth/h/login` | `Public` (IP RL) | Query: `return_to`? (safe relative path, default `/`, or `MOBILE_OAUTH_REDIRECT_URI` e.g. `connect://auth` with `code_challenge` & `code_challenge_method=S256`) | Generates CSPRNG `state` + PKCE `S256` verifier sealed in AES-GCM `HttpOnly` cookie `oauth_tx`, redirects (`302`) to GitHub OAuth |
 | `GET` | `/v2/auth/h/redirect` | `Public` (IP RL) | Query: `code`, `state`; Cookie: `oauth_tx` | Verifies `state` against `oauth_tx`, exchanges `code` + `code_verifier` with GitHub; for web sets `HttpOnly` session cookie and redirects to `FRONTEND_URL + return_to`; for mobile redirects to `connect://auth?code=<60s_one_time_code>` |
-| `POST` | `/v2/auth/mobile/exchange` | `Public` (IP RL) | JSON: `{"code":"..."}` | Atomically consumes the single-use 60s mobile OAuth code and returns `200` `{"access_token":"<jwt>"}` |
+| `POST` | `/v2/auth/mobile/exchange` | `Public` (IP RL) | JSON: `{"code":"...","code_verifier":"..."}` | Atomically consumes the single-use 60s mobile OAuth code, verifies app-side PKCE `code_verifier` (`S256`), and returns `200` `{"access_token":"<jwt>"}` |
 | `POST` | `/auth/logout` | `Public` | — | Revokes unscoped user session JWTs server-side via `users.token_valid_after`, clears session cookie, returns `204 No Content` |
 
 ---
@@ -167,6 +169,7 @@ Contract compatibility is verified by:
 | Method | Path | Policy | Response & Notes |
 |---|---|---|---|
 | `GET` | `/connectdata/bootlog/{dongle_id}/{file}` | `RequireDeviceAccess` | Streams `devices/{dongle_id}/boot/{file}` from S3 with `Range` support |
+| `GET` | `/connectdata/bootlog/{dongle_id}/derived/{file}` | `RequireDeviceAccess` | Streams decoded `.unlog` bootlog `devices/{dongle_id}/boot/derived/{file}` from S3 (`text/plain; charset=utf-8`) with `Range` support |
 | `DELETE` | `/connectdata/delete/{dongle_id}` | `RequireDeviceOwner` (owner only) | Deletes all S3 objects under `devices/{dongle_id}/`, resets DB rows/storage/owner, returns `200` `{"deleted_objects":<n>}` |
 
 ---

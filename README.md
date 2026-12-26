@@ -16,7 +16,7 @@ Clean-sheet Go v2 backend for self-hosted openpilot Connect, replacing the legac
 - **Structural Authorization (no hand-rolled checks in handlers)**: Every route attaches one of 6 centralized policies (`Public`, `RequireUser`, `RequireAdmin`, `RequireDeviceAccess`, `RequireRouteRead`, `RequireRouteWrite`, `RequireUploadDevice`). `TestAuthZMatrix` exercises all routes across 6 principals.
 - **Cluster-internal S3 streaming**: Path-style S3 (Ceph RGW / Silo / MinIO) with `RequestChecksumCalculationWhenRequired` / `ResponseChecksumValidationWhenRequired`. Uploads stream directly via `MaxBytesReader` (500 MiB default); downloads stream with native HTTP `Range` passthrough. Raw uploads and worker-derived outputs live under strictly separated prefixes (`raw/` vs `derived/`, `boot/` vs `boot/derived/`).
 - **Clean Postgres schema**: 8 normalized tables with `TIMESTAMPTZ`, `JSONB`, foreign keys, S3 keys instead of stored full HTTP URLs, and a durable `ingest_jobs` queue (`FOR UPDATE SKIP LOCKED`).
-- **OpenAPI 3.1 & `openpilot-frontend` compatible**: Zero divergences against `comma-openapi.json` plus full `openpilot-frontend` compatibility (`JWT null` on public routes, trailing slashes via `StripSlashes`, `offset` pagination, Athena offline queueing with `expiry`, `/v1/me/turn`, `/preserve`).
+- **OpenAPI 3.1 & `openpilot-frontend` compatible**: Zero divergences against `comma-openapi.json`, `chi.Walk`-verified `GET /openapi.json` + interactive `GET /` API docs, and full `openpilot-frontend` compatibility (`JWT null` on public routes, trailing slashes via `StripSlashes`, `offset` pagination, Athena offline queueing with `expiry`, `/v1/me/turn`, `/preserve`).
 - **No server-rendered `useradmin` UI or `/params` PVC**: Users self-admin their own devices/routes via `/v1/*` JSON endpoints; superusers have `/v1/admin/*`; `/maps/*` is opt-in when `MAPBOX_TOKEN` is set.
 
 ## Repository File Index
@@ -72,7 +72,9 @@ Clean-sheet Go v2 backend for self-hosted openpilot Connect, replacing the legac
 | `internal/api/authz_matrix_test.go` | Table-driven AuthZ matrix (30 routes × 7 principals incl. shared `viewer`), security header checks, streaming upload policy tests, `Range` download tests, `TestFrontendContractCompat`, and `TestRouteQLogInspector` |
 | `internal/api/security_test.go` | Tests server-side logout JWT revocation, `/maps/*` method/path allowlist hardening, `TRUSTED_PROXY_HEADER` rate-limit IP handling, and `Cache-Control: no-store` |
 | `internal/api/metrics_test.go` | Verifies `/metrics` is not exposed on the public API router and HTTP labels use route patterns without leaking tokens/IDs |
-| `internal/api/openapi_contract_test.go` | Ported OpenAPI 3.1 JSON Schema validator (`UseNumber()` integer checking) verifying all implemented Comma endpoints |
+| `internal/api/openapi.go` | Serves embedded OpenAPI 3.1 spec (`GET /openapi.json`) with `API_ENDPOINT`/`FRONTEND_URL` substitution and Scalar API docs UI (`GET /`) |
+| `internal/api/openapi.json` | Complete OpenAPI 3.1.0 specification for all `connect-backend` routes (1:1 verified with `chi.Walk`) |
+| `internal/api/openapi_contract_test.go` | Ported OpenAPI 3.1 JSON Schema validator (`UseNumber()` integer checking) verifying all implemented Comma endpoints and `TestOpenAPISpecRouterParity` |
 | `internal/api/testdata/comma-openapi.json` | Upstream `commaai/comma-api` OpenAPI 3.1 fixture embedded for contract tests |
 
 ### Authentication & Authorization (`internal/auth/`)
@@ -114,7 +116,7 @@ Clean-sheet Go v2 backend for self-hosted openpilot Connect, replacing the legac
 | `internal/db/migrations/001_init.sql` | Initial 8-table schema (`users`, `devices`, `device_shares`, `routes`, `segments`, `device_logs`, `device_messages`, `ingest_jobs`) |
 | `internal/db/migrations/002_segment_gps.sql` | Adds `has_gps`, `start_lat`, `start_lng`, `end_lat`, and `end_lng` columns to `segments` |
 | `internal/db/migrations/003_user_token_valid_after.sql` | Adds `token_valid_after` column to `users` for server-side JWT revocation on logout |
-| `internal/db/migrations/004_oauth_codes.sql` | Adds `oauth_codes` table for single-use 60s mobile OAuth exchange codes |
+| `internal/db/migrations/004_oauth_codes.sql` | Adds `oauth_codes` table for single-use 60s mobile OAuth exchange codes (with PKCE `code_challenge`) |
 | `internal/db/route_summary_test.go` | Unit tests for `computeRouteSummary` and `MemoryStore.GetDeviceStats` minutes parity |
 | `internal/db/postgres_integration_test.go` | Live Postgres integration test (`TEST_DATABASE_URL`) using an isolated temporary schema, idempotent migrations, and concurrent `FOR UPDATE` / `SKIP LOCKED` checks |
 
@@ -141,7 +143,7 @@ Clean-sheet Go v2 backend for self-hosted openpilot Connect, replacing the legac
 ### Prometheus Metrics (`internal/metrics/`)
 | File | Purpose |
 |---|---|
-| `internal/metrics/metrics.go` | Dedicated Prometheus registry (Go runtime + process + app metrics), `chi` route-pattern HTTP middleware, Athena/upload/ingest instrumentation, and `/metrics` handler |
+| `internal/metrics/metrics.go` | Dedicated Prometheus registry (Go runtime + process + app metrics incl. `connect_storage_bytes`), `chi` route-pattern HTTP middleware, Athena/upload/ingest instrumentation, and `/metrics` handler |
 | `internal/metrics/metrics_test.go` | Unit tests for route-pattern labeling, query redaction, and runtime/ingest metric counters and gauges |
 
 ### Object Storage (`internal/storage/`)
@@ -154,6 +156,9 @@ Clean-sheet Go v2 backend for self-hosted openpilot Connect, replacing the legac
 | `internal/storage/storage_test.go` | Unit tests for key allowlists, traversal rejection, `.unlog` content type, and `MemoryStore` range/prefix ops |
 | `internal/storage/s3_test.go` | In-process `httptest` S3 protocol test verifying path-style URLs, absence of unsolicited checksum headers, pagination, ranges, and batch XML deletes |
 | `internal/storage/s3_integration_test.go` | Live S3 integration test (`TEST_S3_ENDPOINT`) exercising small, streaming, and 9 MiB multipart uploads/downloads/cleanup |
+
+| `deploy/k8s/dashboards/connect-red.json` | Grafana RED dashboard (`http_requests_total`, `http_requests_in_flight`, `http_request_duration_seconds_bucket`) |
+| `deploy/k8s/dashboards/connect-app.json` | Grafana App, Storage & Tunnel dashboard (Athena, uploads, `connect_storage_bytes`, `ingest_jobs`, CNPG Postgres, Go heap, `cloudflared`) |
 
 ## Environment Variables
 
@@ -199,6 +204,15 @@ Clean-sheet Go v2 backend for self-hosted openpilot Connect, replacing the legac
 | `TEST_S3_ACCESS_KEY_ID` | `""` | Access key for live S3 integration test |
 | `TEST_S3_SECRET_ACCESS_KEY` | `""` | Secret key for live S3 integration test |
 | `TEST_S3_PATH_STYLE` | `true` | Path-style setting for live S3 integration test |
+
+### Promoting a Superuser
+
+Superuser access (`/v1/admin/*` and cross-device access) is controlled by `users.is_superuser` in PostgreSQL and checked on every request (no re-login required):
+
+```bash
+kubectl -n openpilot-test exec openpilot-db-1 -c postgres -- \
+  psql -U postgres -d openpilot -c "UPDATE users SET is_superuser = TRUE WHERE name = '<github-username>';"
+```
 
 ## Development & Testing
 

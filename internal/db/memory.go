@@ -12,8 +12,9 @@ import (
 )
 
 type memOAuthCode struct {
-	userID    uuid.UUID
-	expiresAt time.Time
+	userID        uuid.UUID
+	codeChallenge string
+	expiresAt     time.Time
 }
 
 // MemoryStore is an in-memory Store implementation for unit and AuthZ matrix tests.
@@ -817,7 +818,7 @@ func (m *MemoryStore) GetSystemStats(context.Context) (*SystemStats, error) {
 	return &st, nil
 }
 
-func (m *MemoryStore) CreateOAuthCode(_ context.Context, codeHash string, userID uuid.UUID, expiresAt time.Time) error {
+func (m *MemoryStore) CreateOAuthCode(_ context.Context, codeHash string, userID uuid.UUID, codeChallenge string, expiresAt time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.oauthCodes == nil {
@@ -829,20 +830,20 @@ func (m *MemoryStore) CreateOAuthCode(_ context.Context, codeHash string, userID
 			delete(m.oauthCodes, k)
 		}
 	}
-	m.oauthCodes[codeHash] = memOAuthCode{userID: userID, expiresAt: expiresAt}
+	m.oauthCodes[codeHash] = memOAuthCode{userID: userID, codeChallenge: codeChallenge, expiresAt: expiresAt}
 	return nil
 }
 
-func (m *MemoryStore) ConsumeOAuthCode(_ context.Context, codeHash string) (uuid.UUID, error) {
+func (m *MemoryStore) ConsumeOAuthCode(_ context.Context, codeHash string) (uuid.UUID, string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	entry, ok := m.oauthCodes[codeHash]
 	if !ok {
-		return uuid.Nil, ErrNotFound
+		return uuid.Nil, "", ErrNotFound
 	}
 	delete(m.oauthCodes, codeHash)
 	if !entry.expiresAt.After(time.Now().UTC()) {
-		return uuid.Nil, ErrNotFound
+		return uuid.Nil, "", ErrNotFound
 	}
-	return entry.userID, nil
+	return entry.userID, entry.codeChallenge, nil
 }

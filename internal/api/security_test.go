@@ -315,15 +315,24 @@ func TestGitHubMobileOAuthFlow(t *testing.T) {
 		}),
 	}
 
-	// Non-allowlisted custom scheme must be rejected.
+	appVerifier := "app-pkce-verifier-0123456789abcdef0123456789abcdef"
+	appSum := sha256.Sum256([]byte(appVerifier))
+	appChallenge := base64.RawURLEncoding.EncodeToString(appSum[:])
+
+	// Non-allowlisted custom scheme and missing PKCE challenge must be rejected.
 	if bad := env.do(http.MethodGet, "/v2/auth/h/login?return_to="+url.QueryEscape("evil://auth"), "", ""); bad.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for non-allowlisted scheme, got %d", bad.Code)
 	}
+	if noPKCE := env.do(http.MethodGet, "/v2/auth/h/login?return_to="+url.QueryEscape("connect://auth"), "", ""); noPKCE.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when mobile login omits code_challenge, got %d", noPKCE.Code)
+	}
 
-	// Allowlisted mobile return_to starts OAuth flow.
-	loginRec := env.do(http.MethodGet, "/v2/auth/h/login?return_to="+url.QueryEscape("connect://auth"), "", "")
+	// Allowlisted mobile return_to + S256 code_challenge starts OAuth flow.
+	loginPath := "/v2/auth/h/login?return_to=" + url.QueryEscape("connect://auth") +
+		"&code_challenge=" + url.QueryEscape(appChallenge) + "&code_challenge_method=S256"
+	loginRec := env.do(http.MethodGet, loginPath, "", "")
 	if loginRec.Code != http.StatusFound {
-		t.Fatalf("GET /v2/auth/h/login mobile = %d, want 302", loginRec.Code)
+		t.Fatalf("GET %s = %d, want 302 (%s)", loginPath, loginRec.Code, loginRec.Body.String())
 	}
 	ghLoc, err := url.Parse(loginRec.Header().Get("Location"))
 	if err != nil {
@@ -362,8 +371,30 @@ func TestGitHubMobileOAuthFlow(t *testing.T) {
 		}
 	}
 
-	// Exchange one-time code for JWT.
-	exRec := env.do(http.MethodPost, "/v2/auth/mobile/exchange", "", `{"code":"`+oneTimeCode+`"}`)
+	// Wrong code_verifier consumes the code and fails with 401.
+	badVerifier := env.do(http.MethodPost, "/v2/auth/mobile/exchange", "", `{"code":"`+oneTimeCode+`","code_verifier":"wrong-pkce-verifier-0123456789abcdef0123456789abcdef"}`)
+	if badVerifier.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on wrong code_verifier, got %d (%s)", badVerifier.Code, badVerifier.Body.String())
+	}
+
+	// Fresh callback for valid exchange.
+	loginRec2 := env.do(http.MethodGet, loginPath, "", "")
+	ghLoc2, _ := url.Parse(loginRec2.Header().Get("Location"))
+	var txCookie2 *http.Cookie
+	for _, c := range loginRec2.Result().Cookies() {
+		if c.Name == oauthTxCookieName {
+			txCookie2 = c
+		}
+	}
+	cbReq2 := httptest.NewRequest(http.MethodGet, "/v2/auth/h/redirect?code=gh_mobile_code_2&state="+url.QueryEscape(ghLoc2.Query().Get("state")), nil)
+	cbReq2.AddCookie(txCookie2)
+	cbRec2 := httptest.NewRecorder()
+	env.router.ServeHTTP(cbRec2, cbReq2)
+	mobLoc2, _ := url.Parse(cbRec2.Header().Get("Location"))
+	oneTimeCode2 := mobLoc2.Query().Get("code")
+
+	// Exchange one-time code + matching code_verifier for JWT.
+	exRec := env.do(http.MethodPost, "/v2/auth/mobile/exchange", "", `{"code":"`+oneTimeCode2+`","code_verifier":"`+appVerifier+`"}`)
 	if exRec.Code != http.StatusOK {
 		t.Fatalf("POST /v2/auth/mobile/exchange = %d, want 200 (%s)", exRec.Code, exRec.Body.String())
 	}
@@ -375,7 +406,7 @@ func TestGitHubMobileOAuthFlow(t *testing.T) {
 	}
 
 	// Replaying the same code must fail with 401.
-	replay := env.do(http.MethodPost, "/v2/auth/mobile/exchange", "", `{"code":"`+oneTimeCode+`"}`)
+	replay := env.do(http.MethodPost, "/v2/auth/mobile/exchange", "", `{"code":"`+oneTimeCode2+`","code_verifier":"`+appVerifier+`"}`)
 	if replay.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 on code replay, got %d", replay.Code)
 	}

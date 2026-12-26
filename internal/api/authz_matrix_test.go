@@ -301,7 +301,7 @@ func TestAuthZMatrix(t *testing.T) {
 		},
 		{
 			name: "public /v2/auth/mobile/exchange (invalid code)", method: "POST", path: "/v2/auth/mobile/exchange",
-			body: `{"code":"invalid"}`,
+			body: `{"code":"invalid","code_verifier":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`,
 			anon: 401, guest: 401, viewer: 401, otherDev: 401, owner: 401, admin: 401, mediaTok: 401,
 		},
 		{
