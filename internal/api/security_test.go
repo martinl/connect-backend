@@ -1,9 +1,14 @@
 package api
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/martinl/connect-backend/internal/auth"
@@ -134,5 +139,123 @@ func TestPublicRouteMediaTokenCannotAccessPrivateRoute(t *testing.T) {
 		if r := env.do(http.MethodGet, target, "", ""); r.Code != http.StatusUnauthorized {
 			t.Fatalf("public route sig on private target %s: got %d, want 401 (body=%s)", target, r.Code, r.Body.String())
 		}
+	}
+}
+
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestGitHubOAuthPKCEFlow(t *testing.T) {
+	env := setupTestEnv(t)
+	env.srv.cfg.GitHubClientID = "gh-client-1"
+	env.srv.cfg.GitHubClientSecret = "gh-secret-1"
+	env.srv.cfg.APIEndpoint = "https://api.example.com"
+	env.srv.cfg.FrontendURL = "https://connect.example.com"
+
+	var capturedVerifier string
+	env.srv.oauthClient = &http.Client{
+		Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+			switch r.URL.Path {
+			case "/login/oauth/access_token":
+				b, _ := io.ReadAll(r.Body)
+				vals, _ := url.ParseQuery(string(b))
+				capturedVerifier = vals.Get("code_verifier")
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"access_token":"gho_test_token"}`)),
+				}, nil
+			case "/user":
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"id":4242,"login":"alice","email":"alice@example.com"}`)),
+				}, nil
+			default:
+				return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader(""))}, nil
+			}
+		}),
+	}
+
+	// Open-redirect attempts on return_to must be rejected.
+	for _, badReturn := range []string{"//evil.com", "https://evil.com/x", `/\evil.com`} {
+		rec := env.do(http.MethodGet, "/v2/auth/h/login?return_to="+url.QueryEscape(badReturn), "", "")
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for return_to=%q, got %d", badReturn, rec.Code)
+		}
+	}
+
+	// Valid login start sets oauth_tx cookie and redirects to GitHub with PKCE S256.
+	loginRec := env.do(http.MethodGet, "/v2/auth/h/login?return_to="+url.QueryEscape("/jwt"), "", "")
+	if loginRec.Code != http.StatusFound {
+		t.Fatalf("GET /v2/auth/h/login = %d, want 302 (%s)", loginRec.Code, loginRec.Body.String())
+	}
+	loc, err := url.Parse(loginRec.Header().Get("Location"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := loc.Query()
+	state := q.Get("state")
+	challenge := q.Get("code_challenge")
+	if state == "" || challenge == "" || q.Get("code_challenge_method") != "S256" {
+		t.Fatalf("missing PKCE/state params in redirect: %s", loc.String())
+	}
+	var txCookie *http.Cookie
+	for _, c := range loginRec.Result().Cookies() {
+		if c.Name == oauthTxCookieName {
+			txCookie = c
+		}
+	}
+	if txCookie == nil || !txCookie.HttpOnly || !txCookie.Secure {
+		t.Fatalf("expected HttpOnly+Secure oauth_tx cookie, got %+v", txCookie)
+	}
+
+	// Missing cookie or mismatched state must fail.
+	noCookie := env.do(http.MethodGet, "/v2/auth/h/redirect?code=abc&state="+url.QueryEscape(state), "", "")
+	if noCookie.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 without oauth_tx cookie, got %d", noCookie.Code)
+	}
+	badStateReq := httptest.NewRequest(http.MethodGet, "/v2/auth/h/redirect?code=abc&state=wrong-state", nil)
+	badStateReq.AddCookie(txCookie)
+	badStateRec := httptest.NewRecorder()
+	env.router.ServeHTTP(badStateRec, badStateReq)
+	if badStateRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on state mismatch, got %d", badStateRec.Code)
+	}
+
+	// Valid callback exchanges code + verifier, sets HttpOnly session cookie, redirects to FRONTEND_URL/jwt.
+	cbReq := httptest.NewRequest(http.MethodGet, "/v2/auth/h/redirect?code=gh_code_1&state="+url.QueryEscape(state), nil)
+	cbReq.AddCookie(txCookie)
+	cbRec := httptest.NewRecorder()
+	env.router.ServeHTTP(cbRec, cbReq)
+	if cbRec.Code != http.StatusFound {
+		t.Fatalf("GET /v2/auth/h/redirect = %d, want 302 (%s)", cbRec.Code, cbRec.Body.String())
+	}
+	if gotLoc := cbRec.Header().Get("Location"); gotLoc != "https://connect.example.com/jwt" {
+		t.Fatalf("unexpected redirect location: %q", gotLoc)
+	}
+	sum := sha256.Sum256([]byte(capturedVerifier))
+	if wantChallenge := base64.RawURLEncoding.EncodeToString(sum[:]); wantChallenge != challenge {
+		t.Fatalf("PKCE verifier mismatch: sha256(%q)=%q, want %q", capturedVerifier, wantChallenge, challenge)
+	}
+
+	var sessionCookie *http.Cookie
+	for _, c := range cbRec.Result().Cookies() {
+		if c.Name == env.srv.cfg.CookieName && c.Value != "" {
+			sessionCookie = c
+		}
+	}
+	if sessionCookie == nil || !sessionCookie.HttpOnly || !sessionCookie.Secure {
+		t.Fatalf("expected HttpOnly+Secure session cookie, got %+v", sessionCookie)
+	}
+
+	// Session cookie authenticates /v1/me.
+	meReq := httptest.NewRequest(http.MethodGet, "/v1/me", nil)
+	meReq.AddCookie(sessionCookie)
+	meRec := httptest.NewRecorder()
+	env.router.ServeHTTP(meRec, meReq)
+	if meRec.Code != http.StatusOK || !strings.Contains(meRec.Body.String(), `"alice"`) {
+		t.Fatalf("GET /v1/me with session cookie = %d body=%s", meRec.Code, meRec.Body.String())
 	}
 }

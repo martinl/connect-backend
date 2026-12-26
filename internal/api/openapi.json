@@ -1756,13 +1756,49 @@
         }
       }
     },
+    "/v2/auth/h/login": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Start GitHub OAuth login (PKCE)",
+        "description": "Generates a CSPRNG state and PKCE S256 verifier sealed in an HttpOnly cookie (oauth_tx) and redirects to GitHub OAuth.",
+        "security": [
+          {
+            "AuthPublic": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "return_to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Optional relative frontend path to redirect to after login (default /)"
+          }
+        ],
+        "responses": {
+          "302": {
+            "description": "Redirect to GitHub OAuth authorize URL"
+          },
+          "400": {
+            "description": "Invalid return_to path"
+          },
+          "503": {
+            "description": "GitHub OAuth not configured"
+          }
+        }
+      }
+    },
     "/v2/auth/h/redirect": {
       "get": {
         "tags": [
           "auth"
         ],
         "summary": "GitHub OAuth callback redirect",
-        "description": "OAuth callback target for GitHub. Validates state against allowed frontend origins and redirects to the frontend with the authorization code.",
+        "description": "Verifies state and PKCE verifier from the oauth_tx cookie, exchanges the authorization code with GitHub, sets an HttpOnly session cookie, and redirects to the frontend.",
         "security": [
           {
             "AuthPublic": []
@@ -1788,10 +1824,13 @@
         ],
         "responses": {
           "302": {
-            "description": "Redirect to allowlisted frontend URL with code"
+            "description": "Sets HttpOnly session cookie and redirects to FRONTEND_URL"
           },
           "400": {
-            "description": "Missing code/state or disallowed redirect target"
+            "description": "Missing/invalid code, state, or oauth_tx cookie"
+          },
+          "401": {
+            "description": "GitHub OAuth exchange failed"
           }
         }
       }

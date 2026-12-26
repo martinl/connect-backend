@@ -75,7 +75,7 @@ flowchart LR
 Device IDs follow openpilot's canonical derivation: `SHA-256(imei + imei2 + serial + public_key)[:16]`.
 
 ### GitHub OAuth Flow
-- `GET /v2/auth/h/redirect` validates `state = "service,<host>"` or `"service,<host>,<nonce>"` (URL-safe nonce ≤128 bytes) against `FRONTEND_URL` (and `localhost`/`127.0.0.1` only when `OAUTH_ALLOW_LOCALHOST=true`) before redirecting to `/auth/?provider=h&code=...[&nonce=...]`.
+- `GET /v2/auth/h/login` generates a CSPRNG `state` and PKCE `S256` verifier sealed with AES-256-GCM into an `HttpOnly` cookie (`oauth_tx`), validates `return_to` as a safe relative path, and redirects to GitHub. `GET /v2/auth/h/redirect` verifies `state` against `oauth_tx`, exchanges `code` + `code_verifier` server-side, sets an `HttpOnly` session cookie, and redirects to `FRONTEND_URL + return_to`.
 - `GET`/`POST /v2/auth` exchanges the code with GitHub, upserts the user, and issues the HS512 session cookie and JSON `access_token`.
 - `middleware.StripSlashes` runs before `Policy.Authenticate` so trailing slashes normalize before `ScopeAllowsPath` checks. Missing, invalid, literal `Authorization: JWT null`, or revoked (`iat < users.token_valid_after`, bumped on `POST /auth/logout`) tokens are treated as unauthenticated (`Principal = nil`).
 
