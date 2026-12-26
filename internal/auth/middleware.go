@@ -114,9 +114,37 @@ func (p *Policy) resolveIdentity(ctx context.Context, identity, scope string, is
 	return nil
 }
 
+func extractAuthHeaderToken(authz string) string {
+	authz = strings.TrimSpace(authz)
+	if len(authz) == 0 {
+		return ""
+	}
+	lower := strings.ToLower(authz)
+	var tok string
+	switch {
+	case strings.HasPrefix(lower, "jwt "):
+		tok = strings.TrimSpace(authz[4:])
+	case strings.HasPrefix(lower, "bearer "):
+		tok = strings.TrimSpace(authz[7:])
+		// Handle users pasting "JWT <token>" into a Bearer input box.
+		if strings.HasPrefix(strings.ToLower(tok), "jwt ") {
+			tok = strings.TrimSpace(tok[4:])
+		}
+	default:
+		return ""
+	}
+	if tok == "" || strings.EqualFold(tok, "null") || strings.EqualFold(tok, "undefined") {
+		return ""
+	}
+	return tok
+}
+
 func (p *Policy) extractToken(r *http.Request) string {
 	if q := strings.TrimSpace(r.URL.Query().Get("sig")); q != "" {
 		return q
+	}
+	if tok := extractAuthHeaderToken(r.Header.Get("Authorization")); tok != "" {
+		return tok
 	}
 	if c, err := r.Cookie(p.cookieName); err == nil && strings.TrimSpace(c.Value) != "" {
 		return strings.TrimSpace(c.Value)
@@ -125,13 +153,6 @@ func (p *Policy) extractToken(r *http.Request) string {
 		if c, err := r.Cookie("jwt"); err == nil && strings.TrimSpace(c.Value) != "" {
 			return strings.TrimSpace(c.Value)
 		}
-	}
-	authz := r.Header.Get("Authorization")
-	if tok, ok := strings.CutPrefix(authz, "JWT "); ok {
-		return strings.TrimSpace(tok)
-	}
-	if tok, ok := strings.CutPrefix(authz, "Bearer "); ok {
-		return strings.TrimSpace(tok)
 	}
 	return ""
 }
