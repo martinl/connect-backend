@@ -76,6 +76,8 @@ func (s *Server) Router() chi.Router {
 	// --- Public endpoints ---
 	r.Get("/healthz", s.handleHealthz)
 	r.Get("/readyz", s.handleReadyz)
+	r.Get("/openapi.json", s.handleOpenAPISpec)
+	r.Get("/", s.handleOpenAPIDocs)
 
 	r.Group(func(pub chi.Router) {
 		pub.Use(s.authRL.middleware)

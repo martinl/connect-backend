@@ -10,11 +10,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/martinl/connect-backend/internal/auth"
@@ -516,5 +518,75 @@ func TestCommaOpenAPIResponseContracts(t *testing.T) {
 
 	if len(violations) > 0 {
 		t.Fatalf("OpenAPI contract violations:\n%s", strings.Join(violations, "\n"))
+	}
+}
+
+var openAPIParamRe = regexp.MustCompile(`\{[^}]+\}`)
+
+func normalizeRoutePattern(p string) string {
+	return openAPIParamRe.ReplaceAllString(p, "{*}")
+}
+
+func TestOpenAPISpecRouterParity(t *testing.T) {
+	env := setupTestEnv(t)
+
+	// 1. Verify GET /openapi.json and GET /docs endpoints work.
+	specRec := env.do(http.MethodGet, "/openapi.json", "", "")
+	if specRec.Code != http.StatusOK {
+		t.Fatalf("GET /openapi.json = %d, want 200", specRec.Code)
+	}
+	var spec struct {
+		OpenAPI string                            `json:"openapi"`
+		Paths   map[string]map[string]interface{} `json:"paths"`
+	}
+	if err := json.Unmarshal(specRec.Body.Bytes(), &spec); err != nil {
+		t.Fatalf("invalid /openapi.json: %v", err)
+	}
+	if !strings.HasPrefix(spec.OpenAPI, "3.1") {
+		t.Fatalf("expected OpenAPI 3.1.x, got %q", spec.OpenAPI)
+	}
+
+	docsRec := env.do(http.MethodGet, "/", "", "")
+	if docsRec.Code != http.StatusOK || !strings.Contains(docsRec.Body.String(), "/openapi.json") {
+		t.Fatalf("GET / = %d body=%q", docsRec.Code, docsRec.Body.String())
+	}
+
+	// 2. Build set of (METHOD, normalizedPath) from openapi.json.
+	specRoutes := make(map[string]string)
+	httpMethods := map[string]bool{"get": true, "post": true, "put": true, "patch": true, "delete": true}
+	for path, ops := range spec.Paths {
+		for method := range ops {
+			m := strings.ToLower(method)
+			if !httpMethods[m] {
+				continue
+			}
+			key := strings.ToUpper(m) + " " + normalizeRoutePattern(path)
+			specRoutes[key] = strings.ToUpper(m) + " " + path
+		}
+	}
+
+	// 3. Walk chi.Router and ensure 1:1 parity with openapi.json.
+	routerRoutes := make(map[string]string)
+	err := chi.Walk(env.srv.Router(), func(method, route string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
+		if strings.HasPrefix(route, "/maps/") {
+			return nil
+		}
+		key := strings.ToUpper(method) + " " + normalizeRoutePattern(route)
+		routerRoutes[key] = strings.ToUpper(method) + " " + route
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("chi.Walk: %v", err)
+	}
+
+	for key, orig := range routerRoutes {
+		if _, ok := specRoutes[key]; !ok {
+			t.Errorf("router endpoint missing from openapi.json: %s", orig)
+		}
+	}
+	for key, orig := range specRoutes {
+		if _, ok := routerRoutes[key]; !ok {
+			t.Errorf("openapi.json endpoint not registered on router: %s", orig)
+		}
 	}
 }
