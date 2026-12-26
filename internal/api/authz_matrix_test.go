@@ -284,6 +284,14 @@ func TestAuthZMatrix(t *testing.T) {
 
 	cases := []caseSpec{
 		{
+			name: "public /openapi.json", method: "GET", path: "/openapi.json",
+			anon: 200, guest: 200, viewer: 200, otherDev: 200, owner: 200, admin: 200, mediaTok: 200,
+		},
+		{
+			name: "public /", method: "GET", path: "/",
+			anon: 200, guest: 200, viewer: 200, otherDev: 200, owner: 200, admin: 200, mediaTok: 200,
+		},
+		{
 			name: "user session /v1/me", method: "GET", path: "/v1/me",
 			anon: 401, guest: 200, viewer: 200, otherDev: 401, owner: 200, admin: 200, mediaTok: 401,
 		},
@@ -441,7 +449,12 @@ func TestAuthZMatrix(t *testing.T) {
 				if rec.Header().Get("X-Frame-Options") != "DENY" {
 					t.Fatalf("missing X-Frame-Options DENY header on %s", tc.path)
 				}
-				if rec.Header().Get("Content-Security-Policy") != "default-src 'none'; frame-ancestors 'none'" {
+				csp := rec.Header().Get("Content-Security-Policy")
+				if tc.path == "/" {
+					if !strings.Contains(csp, "frame-ancestors 'none'") {
+						t.Fatalf("missing frame-ancestors 'none' in CSP header on %s: %q", tc.path, csp)
+					}
+				} else if csp != "default-src 'none'; frame-ancestors 'none'" {
 					t.Fatalf("missing CSP header on %s", tc.path)
 				}
 				if rec.Header().Get("Strict-Transport-Security") != "max-age=31536000; includeSubDomains" {
