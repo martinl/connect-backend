@@ -429,47 +429,6 @@ func (s *Server) handleGitHubRedirect(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, strings.TrimRight(s.cfg.FrontendURL, "/")+returnTo, http.StatusFound)
 }
 
-func (s *Server) handleAuthExchange(w http.ResponseWriter, r *http.Request) {
-	code := r.URL.Query().Get("code")
-	if code == "" && r.Method == http.MethodPost {
-		_ = r.ParseForm()
-		code = r.FormValue("code")
-	}
-	if code == "" {
-		writeError(w, http.StatusBadRequest, "missing oauth code")
-		return
-	}
-	if s.cfg.GitHubClientID == "" || s.cfg.GitHubClientSecret == "" {
-		writeError(w, http.StatusServiceUnavailable, "github oauth not configured")
-		return
-	}
-
-	ghUser, err := s.exchangeGitHubCode(r.Context(), code)
-	if err != nil {
-		s.log.Warn("github oauth exchange failed", "err", err)
-		writeError(w, http.StatusUnauthorized, "oauth exchange failed")
-		return
-	}
-	var emailPtr *string
-	if ghUser.Email != "" {
-		e := ghUser.Email
-		emailPtr = &e
-	}
-	ghID := ghUser.ID
-	user, err := s.store.UpsertOAuthUser(r.Context(), &ghID, ghUser.Login, emailPtr)
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	token, err := s.tokens.IssueUserSession(user.ID.String(), userSessionTTL)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to issue session token")
-		return
-	}
-	s.setSessionCookie(w, token)
-	writeJSON(w, http.StatusOK, map[string]string{"access_token": token})
-}
-
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if pr := auth.FromContext(r.Context()); pr != nil && pr.User != nil && pr.Scope == "" {
 		if err := s.store.RevokeUserTokens(r.Context(), pr.User.ID, time.Now().UTC()); err != nil {
@@ -494,10 +453,6 @@ type githubUserInfo struct {
 	ID    int64  `json:"id"`
 	Login string `json:"login"`
 	Email string `json:"email"`
-}
-
-func (s *Server) exchangeGitHubCode(ctx context.Context, code string) (*githubUserInfo, error) {
-	return s.exchangeGitHubCodeWithVerifier(ctx, code, "")
 }
 
 func (s *Server) exchangeGitHubCodeWithVerifier(ctx context.Context, code, codeVerifier string) (*githubUserInfo, error) {
