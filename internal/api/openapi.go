@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	_ "embed"
 	"net/http"
 )
@@ -23,10 +24,19 @@ const openAPIDocsHTML = `<!doctype html>
 `
 
 func (s *Server) handleOpenAPISpec(w http.ResponseWriter, _ *http.Request) {
+	body := openAPIJSON
+	if s.cfg != nil {
+		if s.cfg.APIEndpoint != "" {
+			body = bytes.ReplaceAll(body, []byte("https://api.example.com"), []byte(s.cfg.APIEndpoint))
+		}
+		if s.cfg.FrontendURL != "" {
+			body = bytes.ReplaceAll(body, []byte("https://connect.example.com"), []byte(s.cfg.FrontendURL))
+		}
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "public, max-age=300")
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(openAPIJSON)
+	_, _ = w.Write(body)
 }
 
 func (s *Server) handleOpenAPIDocs(w http.ResponseWriter, _ *http.Request) {
