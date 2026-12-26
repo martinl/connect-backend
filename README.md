@@ -198,6 +198,15 @@ Clean-sheet Go v2 backend for self-hosted openpilot Connect, replacing the legac
 | `TEST_S3_SECRET_ACCESS_KEY` | `""` | Secret key for live S3 integration test |
 | `TEST_S3_PATH_STYLE` | `true` | Path-style setting for live S3 integration test |
 
+### Promoting a Superuser
+
+Superuser access (`/v1/admin/*` and cross-device access) is controlled by `users.is_superuser` in PostgreSQL and checked on every request (no re-login required):
+
+```bash
+kubectl -n openpilot-test exec openpilot-db-1 -c postgres -- \
+  psql -U postgres -d openpilot -c "UPDATE users SET is_superuser = TRUE WHERE name = '<github-username>';"
+```
+
 ## Development & Testing
 
 ```bash
