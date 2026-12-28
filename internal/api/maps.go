@@ -120,6 +120,7 @@ func (m *mapsProxy) handleProxy(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid maps request")
 		return
 	}
+	// #nosec G704 -- target URL uses hardcoded api.mapbox.com host and allowlisted path
 	resp, err := m.client.Do(req)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "upstream maps error")

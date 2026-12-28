@@ -130,6 +130,7 @@ func (s *Server) handleDownloadStitchedVideo(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	// #nosec G304 -- server-created temp file path
 	f, err := os.Open(outPath)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to open output video")

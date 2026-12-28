@@ -4,6 +4,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/hmac"
 	"crypto/rsa"
+	// #nosec G505 -- HMAC-SHA1 required by coturn TURN REST credential spec
 	"crypto/sha1"
 	"crypto/sha256"
 	"crypto/x509"

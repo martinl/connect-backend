@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"regexp"
 	"time"
 
@@ -144,7 +145,7 @@ func writeMapSection(out *bytes.Buffer, section string, m cereal.Map, inspect fu
 }
 
 func validWallTime(nanos uint64) *time.Time {
-	if nanos == 0 {
+	if nanos == 0 || nanos > math.MaxInt64 {
 		return nil
 	}
 	t := time.Unix(0, int64(nanos)).UTC()
